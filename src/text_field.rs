@@ -1,4 +1,4 @@
-//! A one-line text field, used to name a tab.
+//! A one-line text field: names a tab, searches, and edits a color.
 
 use std::ops::Range;
 
@@ -15,12 +15,17 @@ use crate::{
     theme::hsla,
 };
 
-pub enum NameEvent {
-    Done,
-    Cancelled,
+pub enum FieldEvent {
+    Changed,
+    Enter {
+        shift: bool,
+    },
+    Escape,
+    /// Something else has the keyboard now.
+    Left,
 }
 
-pub struct NameField {
+pub struct TextField {
     focus: FocusHandle,
     text: String,
     /// Byte positions. The selection lies between them, the caret blinks at `caret`.
@@ -33,14 +38,14 @@ pub struct NameField {
     _blur: Subscription,
 }
 
-impl EventEmitter<NameEvent> for NameField {}
+impl EventEmitter<FieldEvent> for TextField {}
 
-impl NameField {
-    /// Starts with everything selected, so typing replaces the old name.
+impl TextField {
+    /// Starts with the keyboard and everything selected, so typing replaces the text.
     pub fn new(text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(NameEvent::Done));
+        let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(FieldEvent::Left));
         Self {
             focus,
             anchor: 0,
@@ -54,6 +59,16 @@ impl NameField {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.select_all(cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.move_to(self.text.len(), true, cx);
     }
 
     fn selection(&self) -> Range<usize> {
@@ -89,6 +104,7 @@ impl NameField {
         self.text.replace_range(range.clone(), &new);
         self.composing = None;
         self.move_to(end, false, cx);
+        cx.emit(FieldEvent::Changed);
         range.start..end
     }
 
@@ -96,8 +112,8 @@ impl NameField {
         let held = event.keystroke.modifiers;
         let selection = self.selection();
         match event.keystroke.key.as_str() {
-            "enter" => cx.emit(NameEvent::Done),
-            "escape" => cx.emit(NameEvent::Cancelled),
+            "enter" => cx.emit(FieldEvent::Enter { shift: held.shift }),
+            "escape" => cx.emit(FieldEvent::Escape),
             "backspace" | "delete" if !selection.is_empty() => {
                 self.replace(selection, "", cx);
             }
@@ -143,11 +159,8 @@ impl NameField {
                     self.replace(self.selection(), &text, cx);
                 }
             }
-            Command::SelectAll => {
-                self.anchor = 0;
-                self.move_to(self.text.len(), true, cx);
-            }
-            Command::RenameTab => cx.emit(NameEvent::Done),
+            Command::SelectAll => self.select_all(cx),
+            Command::RenameTab => cx.emit(FieldEvent::Enter { shift: false }),
             _ => cx.propagate(),
         }
     }
@@ -155,8 +168,7 @@ impl NameField {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if event.click_count > 1 {
-            self.anchor = 0;
-            self.move_to(self.text.len(), true, cx);
+            self.select_all(cx);
         } else if let Some((origin, line)) = &self.painted {
             let position = line.closest_index_for_x(event.position.x - origin.x);
             self.move_to(position.min(self.text.len()), event.modifiers.shift, cx);
@@ -224,7 +236,7 @@ fn utf8_position(text: &str, utf16: usize) -> usize {
     text.len()
 }
 
-impl Render for NameField {
+impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = cx.entity();
         let focus = self.focus.clone();
@@ -252,7 +264,7 @@ impl Render for NameField {
     }
 }
 
-impl EntityInputHandler for NameField {
+impl EntityInputHandler for TextField {
     fn text_for_range(
         &mut self,
         range: Range<usize>,

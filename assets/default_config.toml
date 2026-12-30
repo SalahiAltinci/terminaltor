@@ -84,6 +84,9 @@ scroll_page_up = "shift+pageup"
 scroll_page_down = "shift+pagedown"
 scroll_to_top = "cmd+home"
 scroll_to_bottom = "cmd+end"
+find = "cmd+f"
+find_above = "cmd+shift+g"
+find_below = "cmd+g"
 
 increase_font = ["cmd+=", "cmd++", "cmd+*"]
 decrease_font = "cmd+-"

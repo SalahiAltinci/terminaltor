@@ -12,20 +12,23 @@ use alacritty_terminal::{
 };
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementInputHandler,
-    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
-    ShapedLine, StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, canvas, div, fill, outline, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, ScrollEvent, ShapedLine, StrikethroughStyle, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*,
+    px, size,
 };
 
 use crate::{
     config,
     grid::{self, Cursor, Frame, Run, Style},
     input::{self, MouseAction},
+    search::{Go, Search},
     settings::{CellSize, Settings},
     terminal::{GridSize, Terminal},
-    theme::{self, hsla},
+    text_field::{FieldEvent, TextField},
+    theme::{self, hsla, mix},
 };
 
 const PADDING_X: Pixels = px(8.0);
@@ -43,6 +46,12 @@ enum State {
     Waiting(Option<PathBuf>),
     Running(Terminal),
     Failed(String),
+}
+
+struct SearchBar {
+    field: Entity<TextField>,
+    search: Search,
+    _events: Subscription,
 }
 
 /// Where the grid was painted last.
@@ -64,6 +73,7 @@ pub struct TerminalView {
     last_mouse_cell: Option<(usize, usize)>,
     scroll_remainder: Pixels,
     reported_focus: bool,
+    search: Option<SearchBar>,
     _events: Option<Task<()>>,
 }
 
@@ -98,6 +108,7 @@ impl TerminalView {
             last_mouse_cell: None,
             scroll_remainder: px(0.0),
             reported_focus: false,
+            search: None,
             _events: None,
         }
     }
@@ -291,6 +302,119 @@ impl TerminalView {
             terminal.term.lock().scroll_display(scroll);
             cx.notify();
         }
+    }
+
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = &self.search {
+            bar.field.update(cx, |field, cx| field.focus(window, cx));
+            return;
+        }
+        let field = cx.new(|cx| TextField::new(String::new(), window, cx));
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event, window, cx| match event {
+                FieldEvent::Changed => {
+                    let text = field.read(cx).text().to_string();
+                    if let Some(bar) = &mut this.search {
+                        bar.search.set_text(&text);
+                    }
+                    this.find(Go::Nearest, cx);
+                }
+                FieldEvent::Enter { shift: false } => this.find(Go::Above, cx),
+                FieldEvent::Enter { shift: true } => this.find(Go::Below, cx),
+                FieldEvent::Escape => this.close_search(window, cx),
+                FieldEvent::Left => {}
+            },
+        );
+        self.search = Some(SearchBar {
+            field,
+            search: Search::default(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn find(&mut self, to: Go, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.search
+            && let State::Running(terminal) = &self.state
+        {
+            bar.search.go(&mut terminal.term.lock(), to);
+            cx.notify();
+        }
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bar = self.search.as_ref()?;
+        let theme = &Settings::get(cx).theme;
+        let line = hsla(mix(theme.background, theme.foreground, 0.2));
+        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let bright = hsla(theme.foreground);
+        let button = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(4.0))
+                .text_color(quiet)
+                .hover(|style| style.text_color(bright))
+                .cursor_pointer()
+                .child(text)
+        };
+        let bar = div()
+            .id("search")
+            .absolute()
+            .top(px(6.0))
+            .right(px(10.0))
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(10.0))
+            .pr(px(4.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(line)
+            .bg(hsla(mix(theme.background, theme.foreground, 0.06)))
+            .text_size(px(12.0))
+            .text_color(bright)
+            .cursor_default()
+            .child(div().w(px(180.0)).child(bar.field.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(60.0))
+                    .text_color(quiet)
+                    .child(bar.search.status()),
+            )
+            .child(button("match-above", "↑").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.find(Go::Above, cx);
+                }),
+            ))
+            .child(button("match-below", "↓").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.find(Go::Below, cx);
+                }),
+            ))
+            .child(button("close-search", "×").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_search(window, cx);
+                }),
+            ));
+        Some(bar.into_any_element())
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -546,9 +670,15 @@ impl TerminalView {
         }
 
         let settings = Settings::get(cx);
-        let frame = self.terminal().map_or_else(Frame::default, |terminal| {
-            grid::snapshot(&terminal.term.lock(), &settings.theme)
-        });
+        let frame = match &self.state {
+            State::Running(terminal) => {
+                let term = terminal.term.lock();
+                let search = self.search.as_mut();
+                let matches = search.map_or_else(Vec::new, |bar| bar.search.visible(&term));
+                grid::snapshot(&term, &settings.theme, &matches)
+            }
+            _ => Frame::default(),
+        };
         let at = |line: usize, column: usize| {
             geometry.origin + point(cell.width * column as f32, cell.height * line as f32)
         };
@@ -791,7 +921,7 @@ impl Render for TerminalView {
         )
         .size_full();
 
-        div()
+        let screen = div()
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
@@ -802,7 +932,12 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_drop(cx.listener(Self::on_drop))
-            .child(grid)
+            .child(grid);
+        div()
+            .relative()
+            .size_full()
+            .child(screen)
+            .children(self.render_search(cx))
     }
 }
 

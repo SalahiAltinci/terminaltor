@@ -7,13 +7,13 @@ use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
     index::{Column, Line, Point},
-    term::{cell::Flags, point_to_viewport},
+    term::{cell::Flags, point_to_viewport, search::Match},
     vte::ansi::CursorShape,
 };
 use regex::Regex;
 use std::sync::LazyLock;
 
-use crate::theme::Theme;
+use crate::theme::{Theme, mix};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Style {
@@ -76,13 +76,17 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
 }
 
-pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme) -> Frame {
+/// `matches` are the search results on the screen, from top to bottom. While there are
+/// any, the selection is the current one.
+pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme, matches: &[Match]) -> Frame {
     let content = term.renderable_content();
     let offset = content.display_offset;
     let selection = content.selection;
     let mut frame = Frame::default();
     let mut open_run: Option<Run> = None;
     let mut next_column = 0;
+    let mut matches = matches.iter().peekable();
+    let searching = matches.peek().is_some();
 
     let cursor_point = point_to_viewport(offset, content.cursor.point)
         .filter(|point| point.line < term.screen_lines());
@@ -94,10 +98,18 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme) -> Frame {
         let (line, column) = (point.line, point.column.0);
         let cell = indexed.cell;
 
-        let (color, mut background) =
+        let (mut color, mut background) =
             theme.cell_colors(cell.fg, cell.bg, cell.flags, content.colors);
+        while matches.next_if(|it| *it.end() < indexed.point).is_some() {}
         if selection.is_some_and(|selection| selection.contains(indexed.point)) {
-            background = Some(theme.selection);
+            if searching {
+                color = theme.background;
+                background = Some(theme.accent);
+            } else {
+                background = Some(theme.selection);
+            }
+        } else if matches.peek().is_some_and(|it| it.contains(&indexed.point)) {
+            background = Some(mix(theme.background, theme.accent, 0.35));
         }
         if let Some(color) = background {
             match frame.fills.last_mut() {
@@ -376,7 +388,7 @@ mod tests {
     }
 
     fn frame(text: &str) -> Frame {
-        snapshot(&term(20, text), &Theme::new(&ColorConfig::default()))
+        snapshot(&term(20, text), &Theme::new(&ColorConfig::default()), &[])
     }
 
     fn texts(frame: &Frame) -> Vec<(usize, usize, &str)> {
@@ -444,7 +456,7 @@ mod tests {
         );
         selection.update(Point::new(Line(0), Column(3)), Side::Right);
         term.selection = Some(selection);
-        let frame = snapshot(&term, &Theme::new(&ColorConfig::default()));
+        let frame = snapshot(&term, &Theme::new(&ColorConfig::default()), &[]);
         assert_eq!(
             frame.fills,
             [Fill {

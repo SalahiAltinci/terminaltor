@@ -168,6 +168,7 @@ fn main() {
     driver.save("2-splits");
 
     names_and_shortcuts(&mut driver);
+    search(&mut driver);
 
     // Closing a busy pane asks first, the second press closes it.
     driver.press("cmd-w");
@@ -258,5 +259,23 @@ fn names_and_shortcuts(driver: &mut Driver) {
     driver.check(3, 5);
     driver.press("cmd-w");
     driver.check(2, 4);
+    driver.press("cmd-1");
+}
+
+/// In a tab of its own, with more output than fits on the screen.
+fn search(driver: &mut Driver) {
+    // The shortcut for a new tab since the check above.
+    driver.press("cmd-d");
+    driver.enter("PS1='> ' && clear && seq 1 200");
+    driver.press("cmd-f");
+    driver.type_text("14");
+    // 14, 114 and 140 to 149. The search starts at the bottom.
+    driver.press("enter");
+    driver.press("shift-enter");
+    driver.press("enter");
+    driver.save("10-search");
+    driver.press("escape");
+    assert!(driver.shell_has_keyboard(), "after a search");
+    driver.press("cmd-w");
     driver.press("cmd-1");
 }

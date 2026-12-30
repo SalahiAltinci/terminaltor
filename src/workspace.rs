@@ -19,11 +19,12 @@ use crate::{
     config,
     hotkey::Hotkeys,
     keymap::{self, Command, Run},
-    name_field::{NameEvent, NameField},
     panel::{self, Panel, Placement},
     panes::{Axis, Direction, Divider, PaneId, Tree},
+    search::Go,
     settings::Settings,
     settings_screen::{ScreenEvent, SettingsScreen},
+    text_field::{FieldEvent, TextField},
     theme::{hsla, mix},
     view::{PaneEvent, TerminalView},
 };
@@ -52,7 +53,7 @@ struct Tab {
 struct Renaming {
     tab: u64,
     old_title: String,
-    field: Entity<NameField>,
+    field: Entity<TextField>,
     _events: Subscription,
 }
 
@@ -538,10 +539,12 @@ impl Workspace {
             return;
         };
         let title = tab.title().to_string();
-        let field = cx.new(|cx| NameField::new(title.clone(), window, cx));
+        let field = cx.new(|cx| TextField::new(title.clone(), window, cx));
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
-            if matches!(event, NameEvent::Cancelled) {
-                this.renaming = None;
+            match event {
+                FieldEvent::Changed => return,
+                FieldEvent::Escape => this.renaming = None,
+                FieldEvent::Enter { .. } | FieldEvent::Left => {}
             }
             // Moving the keyboard away also keeps the new name.
             this.focus_active(window, cx);
@@ -822,11 +825,14 @@ impl Workspace {
             | Command::ScrollPageUp
             | Command::ScrollPageDown
             | Command::ScrollToTop
-            | Command::ScrollToBottom => self.run_in_pane(*command, cx),
+            | Command::ScrollToBottom
+            | Command::Find
+            | Command::FindAbove
+            | Command::FindBelow => self.run_in_pane(*command, window, cx),
         }
     }
 
-    fn run_in_pane(&self, command: Command, cx: &mut Context<Self>) {
+    fn run_in_pane(&self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.active_view().cloned() else {
             return;
         };
@@ -839,6 +845,9 @@ impl Workspace {
             Command::ScrollPageDown => view.scroll(Scroll::PageDown, cx),
             Command::ScrollToTop => view.scroll(Scroll::Top, cx),
             Command::ScrollToBottom => view.scroll(Scroll::Bottom, cx),
+            Command::Find => view.open_search(window, cx),
+            Command::FindAbove => view.find(Go::Above, cx),
+            Command::FindBelow => view.find(Go::Below, cx),
             _ => {}
         });
     }

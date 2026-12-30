@@ -31,6 +31,9 @@ pub enum Command {
     ScrollPageDown,
     ScrollToTop,
     ScrollToBottom,
+    Find,
+    FindAbove,
+    FindBelow,
     IncreaseFont,
     DecreaseFont,
     ResetFont,
@@ -58,6 +61,7 @@ impl Command {
                 | Self::SplitDown
                 | Self::ZoomPane
                 | Self::ToggleFullHeight
+                | Self::Find
                 | Self::OpenConfig
                 | Self::Hide
                 | Self::Quit
@@ -247,6 +251,19 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
                 "Scroll to the bottom",
                 Command::ScrollToBottom,
                 &["cmd+end"],
+            ),
+            entry("find", "Find", Command::Find, &["cmd+f"]),
+            entry(
+                "find_above",
+                "Go to the match above",
+                Command::FindAbove,
+                &["cmd+shift+g"],
+            ),
+            entry(
+                "find_below",
+                "Go to the match below",
+                Command::FindBelow,
+                &["cmd+g"],
             ),
             entry(
                 "increase_font",
