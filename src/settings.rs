@@ -2,7 +2,7 @@
 
 use gpui::{App, Font, FontFallbacks, FontStyle, FontWeight, Global, Pixels, font, px};
 
-use crate::{config::Config, theme::Theme};
+use crate::{config::Config, fonts, theme::Theme};
 
 pub struct Settings {
     pub config: Config,
@@ -34,8 +34,15 @@ impl Settings {
         cx.global::<Self>()
     }
 
+    pub fn font_family(&self) -> &str {
+        match self.config.font.family.as_str() {
+            "" => fonts::standard(),
+            family => family,
+        }
+    }
+
     pub fn font(&self, bold: bool, italic: bool) -> Font {
-        let mut font = font(self.config.font.family.clone());
+        let mut font = font(self.font_family().to_string());
         if !self.config.font.fallbacks.is_empty() {
             font.fallbacks = Some(FontFallbacks::from_fonts(
                 self.config.font.fallbacks.clone(),

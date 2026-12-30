@@ -101,7 +101,7 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 
 Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page. The terminal appears at once. If you like an animation, turn on *Slide in and out* there.
 
-The Appearance page lists the fonts on your Mac whose characters all have the same width. *SF Mono Terminal* is the font of Apple's Terminal, and it has the Powerline symbols that many shell prompts use. Older versions of macOS only have *SF Mono*, without these symbols. The theme *macOS Terminal* has the colors of Apple's Terminal in macOS 27.
+The Appearance page lists the fonts on your Mac whose characters all have the same width. The default is *SF Mono Terminal*, the font of Apple's Terminal, which has the Powerline symbols that many shell prompts use. Older versions of macOS only have *SF Mono*, without these symbols. If your Mac has neither, it is *Menlo*. The theme *macOS Terminal* has the colors of Apple's Terminal in macOS 27.
 
 Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file. The tabs are in `~/.local/state/terminaltor/session.toml`. To always start with one new tab, turn off *Open the tabs from last time when it starts* on the Window page.
 

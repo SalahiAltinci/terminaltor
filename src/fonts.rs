@@ -1,6 +1,6 @@
 //! The fonts to choose from.
 
-use std::fs;
+use std::{fs, sync::OnceLock};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSFont, NSFontManager, NSFontTraitMask};
@@ -31,6 +31,19 @@ pub fn add_from_terminal() {
             };
         }
     }
+}
+
+/// The font without a choice by the user: that of Apple's Terminal if this Mac has it.
+pub fn standard() -> &'static str {
+    static STANDARD: OnceLock<&str> = OnceLock::new();
+    STANDARD.get_or_init(|| {
+        ["SF Mono Terminal", "SF Mono"]
+            .into_iter()
+            // Asks for each by name, because a list of all fonts takes much longer.
+            .find(|name| family(&NSString::from_str(name)).as_deref() == Some(*name))
+            // Part of macOS since 10.6.
+            .unwrap_or("Menlo")
+    })
 }
 
 /// Names of the font families whose characters all have the same width.
@@ -70,5 +83,8 @@ mod tests {
             let family = family(&name).unwrap_or_default();
             assert!(family.starts_with("SF Mono"), "{name}: {family:?}");
         }
+        // `standard` asks for families, not for a style.
+        let name = NSString::from_str("SF Mono");
+        assert_eq!(family(&name).as_deref(), Some("SF Mono"));
     }
 }

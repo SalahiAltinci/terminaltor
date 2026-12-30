@@ -69,6 +69,7 @@ pub struct WindowConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FontConfig {
+    /// Empty is [`crate::fonts::standard`].
     pub family: String,
     pub fallbacks: Vec<String>,
     pub size: f32,
@@ -134,7 +135,7 @@ impl Default for WindowConfig {
 impl Default for FontConfig {
     fn default() -> Self {
         Self {
-            family: "Menlo".into(),
+            family: String::new(),
             fallbacks: Vec::new(),
             size: 13.0,
             line_height: 1.0,

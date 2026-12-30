@@ -242,7 +242,7 @@ impl SettingsScreen {
     }
 
     fn render_fonts(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = Settings::get(cx).config.font.family.clone();
+        let current = Settings::get(cx).font_family().to_string();
         let mut fonts = self.fonts.clone();
         if !fonts.contains(&current) {
             fonts.insert(0, current.clone());

@@ -22,7 +22,7 @@ animation_ms = 140          # how long the slide takes
 hide_on_focus_loss = true   # hide when you click another app
 
 [font]
-family = "Menlo"            # "SF Mono Terminal" is the font of Apple's Terminal
+family = ""                 # empty is the font of Apple's Terminal, or "Menlo" on a Mac without it
 fallbacks = []              # for example ["Symbols Nerd Font Mono"]
 size = 13.0
 line_height = 1.0
