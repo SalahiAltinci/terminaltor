@@ -527,7 +527,7 @@ fn erase_cells<T>(
         for column in (0..grid.columns()).map(Column) {
             if Part::of(&grid[line][column]).is_some_and(|part| unwanted(part.picture)) {
                 grid[line][column] = Cell::default();
-                cells -= 1;
+                cells = cells.saturating_sub(1);
             }
         }
     }

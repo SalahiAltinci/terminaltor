@@ -92,7 +92,9 @@ pub fn spawn<L: EventListener + Clone + Send + 'static>(
         .name("terminal".into())
         .spawn(move || {
             // An error means that the program is gone.
-            let _ = reader.run();
+            if reader.run().is_err() {
+                reader.term.lock().exit();
+            }
             let _ = reader.pty.deregister(&reader.poller);
         })?;
     Ok(Sender {

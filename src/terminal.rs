@@ -371,6 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn ends_with_the_shell_even_if_another_program_keeps_writing() {
+        let config = TerminalConfig {
+            shell: ["/bin/sh", "-c", "(trap '' HUP; exec yes) & sleep 0.3"]
+                .map(String::from)
+                .to_vec(),
+            ..TerminalConfig::default()
+        };
+        let (_terminal, mut events) = Terminal::spawn(&config, None, SIZE, 1).unwrap();
+        wait_for(|| match events.try_recv() {
+            Ok(Event::Exit) => Some(()),
+            _ => None,
+        });
+    }
+
+    #[test]
+    fn shows_everything_a_program_wrote_before_it_ended() {
+        let terminal = shell("seq 1 20000; printf 'the end'");
+        wait_for(|| screen(&terminal).contains("20000\nthe end").then_some(()));
+        assert_eq!(terminal.term.lock().grid().history_size(), 10_000);
+    }
+
+    #[test]
     fn missing_shell_is_an_error() {
         let config = TerminalConfig {
             shell: vec!["/no/such/shell".into()],
