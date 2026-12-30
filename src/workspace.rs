@@ -37,6 +37,8 @@ const DIVIDER_GRIP: Pixels = px(7.0);
 const RESIZE_STEP: f32 = 0.04;
 /// How long a second key press confirms closing.
 const CONFIRM_TIME: Duration = Duration::from_secs(3);
+/// Losing the keyboard this short before a click on the button is part of the click.
+const CLICK_TIME: Duration = Duration::from_millis(300);
 
 struct Tab {
     id: u64,
@@ -103,6 +105,8 @@ pub struct Workspace {
     progress: f32,
     last_frame: Option<Instant>,
     full_height: bool,
+    /// When the window was hidden because it lost the keyboard.
+    lost_focus: Option<Instant>,
 
     notice: Option<SharedString>,
     confirm: Option<(Closing, Instant)>,
@@ -134,6 +138,7 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             let hide = Settings::get(cx).config.window.hide_on_focus_loss;
             if hide && this.visible && !window.is_window_active() {
+                this.lost_focus = Some(Instant::now());
                 this.hide(cx);
             }
         });
@@ -164,6 +169,7 @@ impl Workspace {
             progress: 0.0,
             last_frame: None,
             full_height: false,
+            lost_focus: None,
             notice: None,
             confirm: None,
             config_time: config::modified(&paths.config),
@@ -224,6 +230,19 @@ impl Workspace {
         if self.visible && !open_without_keyboard {
             self.hide(cx);
         } else {
+            self.show(window, cx);
+        }
+    }
+
+    /// The button in the menu bar. The click itself can take the keyboard away, so other
+    /// than the shortcut it also hides a window without the keyboard.
+    pub fn click_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let just_hidden = self
+            .lost_focus
+            .is_some_and(|time| time.elapsed() < CLICK_TIME);
+        if self.visible {
+            self.hide(cx);
+        } else if !just_hidden {
             self.show(window, cx);
         }
     }

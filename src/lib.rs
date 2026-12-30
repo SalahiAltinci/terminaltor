@@ -9,6 +9,7 @@ mod image_protocol;
 mod images;
 mod input;
 pub mod keymap;
+mod menu_bar;
 pub mod panel;
 pub mod panes;
 mod process;
@@ -25,7 +26,7 @@ pub mod workspace;
 
 use std::{cell::OnceCell, rc::Rc};
 
-use futures::StreamExt;
+use futures::{StreamExt, stream};
 use gpui::{
     ActivationPolicy, App, AppContext, Bounds, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, px, size,
@@ -34,10 +35,17 @@ use gpui::{
 use crate::{
     config::Config,
     hotkey::Hotkeys,
+    menu_bar::MenuBarButton,
     panel::Panel,
     settings::Settings,
     workspace::{Paths, Workspace},
 };
+
+/// What shows and hides the window from outside.
+enum Action {
+    Shortcut,
+    Button,
+}
 
 /// Runs the app until it quits.
 pub fn run() {
@@ -59,7 +67,7 @@ pub fn run() {
 }
 
 fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
-    // No Dock icon, no menu bar: the app lives behind its shortcut.
+    // No Dock icon and no menus: the app lives behind its shortcut and its button.
     cx.set_activation_policy(ActivationPolicy::Accessory);
     fonts::add_from_terminal();
 
@@ -70,7 +78,12 @@ fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
     let loaded = config::load(&paths.config);
     cx.set_global(Settings::new(Config::default()));
 
-    let (hotkeys, mut presses) = Hotkeys::new();
+    let (hotkeys, presses) = Hotkeys::new();
+    let (button, clicks) = MenuBarButton::new().unzip();
+    let mut actions = stream::select(
+        presses.map(|()| Action::Shortcut),
+        stream::iter(clicks).flatten().map(|()| Action::Button),
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -105,8 +118,13 @@ fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
             }
         };
         let _ = main_window.set(window);
-        while presses.next().await.is_some() {
-            let toggled = window.update(cx, |workspace, window, cx| workspace.toggle(window, cx));
+        // It disappears with this task.
+        let _button = button;
+        while let Some(action) = actions.next().await {
+            let toggled = window.update(cx, |workspace, window, cx| match action {
+                Action::Shortcut => workspace.toggle(window, cx),
+                Action::Button => workspace.click_button(window, cx),
+            });
             if toggled.is_err() {
                 break;
             }

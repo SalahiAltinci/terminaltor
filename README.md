@@ -73,7 +73,7 @@ Terminaltor has no Dock icon. To start it with your Mac, add it in System Settin
 
 ## The shortcut and the F12 key
 
-**Ctrl+F12** opens and closes the terminal. On Mac keyboards F12 is the volume key, so press **fn+Ctrl+F12**, or turn on *Use F1, F2, etc. keys as standard function keys* in System Settings > Keyboard > Keyboard Shortcuts > Function Keys.
+**Ctrl+F12** opens and closes the terminal. On Mac keyboards F12 is the volume key, so press **fn+Ctrl+F12**, or turn on *Use F1, F2, etc. keys as standard function keys* in System Settings > Keyboard > Keyboard Shortcuts > Function Keys. The button in the menu bar does the same with a click.
 
 For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and press the keys you want.
 

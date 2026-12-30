@@ -319,6 +319,18 @@ fn check_everything(mut driver: Driver) {
     driver.press("ctrl-shift-tab");
     driver.save("2-splits");
 
+    // The button in the menu bar.
+    for visible in [false, true] {
+        let clicked = driver
+            .window
+            .update(&mut driver.cx, |workspace, window, cx| {
+                workspace.click_button(window, cx);
+                workspace.is_visible()
+            });
+        assert_eq!(clicked.expect("the window is open"), visible);
+        driver.wait(300);
+    }
+
     names_and_shortcuts(&mut driver);
     search(&mut driver);
     pictures(&mut driver);
