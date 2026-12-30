@@ -32,6 +32,9 @@ const CHILD: usize = 1;
 /// How much is read before the emulator gets it.
 const BUFFER: usize = 64 << 10;
 
+/// How much is read after the shell ended. Another program may never stop writing.
+const LAST_OUTPUT: usize = 4 << 20;
+
 pub enum Message {
     Input(Cow<'static, [u8]>),
     Resize(WindowSize),
@@ -185,18 +188,19 @@ impl<L: EventListener> Reader<L> {
         Ok(())
     }
 
-    /// Reads what there is. The interface gets a turn after one full buffer, unless this
-    /// is the end and `everything` has to be read.
-    fn read(&mut self, buffer: &mut [u8], everything: bool) -> io::Result<()> {
+    /// Reads what there is. The interface gets a turn after one full buffer, unless the
+    /// shell `ended` and this is the last time.
+    fn read(&mut self, buffer: &mut [u8], ended: bool) -> io::Result<()> {
         let mut total = 0;
         let mut shown = 0;
-        while total < buffer.len() || everything {
+        let most = if ended { LAST_OUTPUT } else { BUFFER };
+        while total < most {
             let length = match self.pty.reader().read(buffer) {
                 Ok(length) => length,
                 Err(error) => match error.kind() {
                     ErrorKind::Interrupted => continue,
                     ErrorKind::WouldBlock => 0,
-                    _ if everything => 0,
+                    _ if ended => 0,
                     _ => return Err(error),
                 },
             };
