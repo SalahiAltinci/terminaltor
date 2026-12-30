@@ -39,7 +39,24 @@ Written in Rust with [GPUI](https://gpui.rs), the interface library of the Zed e
 
 ## Install
 
-You need a Mac with macOS 13 or later, [Rust](https://rustup.rs) and Apple's Command Line Tools (`xcode-select --install`).
+You need a Mac with macOS 13 or later and [Homebrew](https://brew.sh).
+
+```sh
+brew install SalahiAltinci/tap/terminaltor
+terminaltor
+```
+
+The second command starts it. To see Terminaltor in the Applications folder as well, add a link once. It keeps working after `brew upgrade`.
+
+```sh
+ln -s "$(brew --prefix)/opt/terminaltor/Terminaltor.app" /Applications/
+```
+
+On Macs with Apple Silicon and macOS 26 or later, the app comes ready to use. On others, Homebrew builds it first, which takes a few minutes.
+
+### From source
+
+This needs [Rust](https://rustup.rs) and Apple's Command Line Tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/SalahiAltinci/terminaltor
@@ -47,6 +64,8 @@ cd terminaltor
 ./scripts/bundle.sh --install
 open /Applications/Terminaltor.app
 ```
+
+### After installing
 
 Terminaltor has no Dock icon. To start it with your Mac, add it in System Settings > General > Login Items.
 
@@ -86,7 +105,7 @@ Everything is saved in `~/.config/terminaltor/config.toml`, together with a few 
 
 ## Not there yet
 
-- A download that is signed by Apple. Until then, Terminaltor is built on your Mac.
+- A download that is signed by Apple. Until then, use Homebrew or build it yourself.
 - Animated pictures, pictures in the sixel format, and pictures that a program passes as a file name.
 
 ## Development
