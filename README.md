@@ -1,12 +1,24 @@
-# Terminaltor
+<p align="center">
+  <img src="assets/logo.png" width="160" alt="Terminaltor logo">
+</p>
 
-A terminal for macOS that drops down from the top of the screen when you press a shortcut, and goes away when you press it again. It has tabs, split panes and shortcuts you can change.
+<h1 align="center">Terminaltor</h1>
+
+<p align="center">
+  A terminal for macOS that drops down from the top of the screen when you press a shortcut,<br>
+  and goes away when you press it again.
+</p>
+
+> [!NOTE]
+> If you like Terminaltor, please give it a star. Homebrew only takes apps into its official catalog once enough people know them, and it looks at the stars to tell.
 
 ![Three panes and two tabs](assets/screenshot.png)
 
 - Opens on the screen with the mouse pointer, also above full-screen apps, and gives the keyboard back to the app you came from.
-- Tabs and splits start in the folder you are in. Double-click a tab to give it a name.
-- A settings screen for the shortcuts: click one and press the new keys. Everything else is in one settings file, and changes apply when you save it.
+- Tabs and split panes, which start in the folder you are in. Double-click a tab to give it a name.
+- A settings screen for shortcuts, color themes, fonts and the window. To change a shortcut, click it and press the new keys.
+- Search in everything a pane has shown, with Cmd+F.
+- Pictures in the terminal, for programs that use the graphics protocol of kitty or the inline images of iTerm2.
 - Option keeps typing characters such as `@`, `#` and `{`, so it works with non-US keyboards. Dead keys and input methods work too.
 - Asks before it closes a pane where a program is still running.
 - Marks a tab when a bell rings in it, for example when a long task is done.
@@ -44,19 +56,26 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 | Cmd+Ctrl+arrows | Resize the pane, or drag the line between panes |
 | Cmd+Shift+Enter | Show only this pane, and back |
 | Cmd+Enter | Full height, and back |
+| Cmd+F | Search. Enter goes to the match above, Shift+Enter to the one below |
+| Cmd+G, Cmd+Shift+G | Next match below, next match above |
 | Cmd+K | Clear |
 | Cmd+= and Cmd+-, Cmd+0 | Text size |
 | Cmd+click | Open a link |
 | Cmd+, | Settings |
 | Cmd+Q | Quit |
 
-Cmd+, shows all of them and lets you change them. They are saved in `~/.config/terminaltor/config.toml`, which also sets the window size, font, colors and shell. [The default file](assets/default_config.toml) explains each setting.
+## Settings
 
-![The settings screen](assets/settings.png)
+Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when you click somewhere else* on the Window page.
+
+![Color themes and fonts on the settings screen](assets/settings.png)
+
+Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file.
 
 ## Not there yet
 
-Search in the scrollback, font and colors on the settings screen, images in the terminal, and signed downloads.
+- A download that is signed by Apple. Until then, Terminaltor is built on your Mac.
+- Animated pictures, pictures in the sixel format, and pictures that a program passes as a file name.
 
 ## Development
 
@@ -71,9 +90,11 @@ cargo run --example screenshot -- target/screenshots   # drives the interface of
 | `workspace.rs` | Tabs, panes, tab bar, slide animation |
 | `view.rs` | One pane: painting, keyboard, mouse |
 | `grid.rs` | From terminal cells to rectangles and text |
-| `terminal.rs` | The shell and its pseudo terminal |
+| `terminal.rs`, `reader.rs` | The shell, its pseudo terminal and the thread that reads from it |
+| `images.rs`, `image_protocol.rs` | Pictures: finding them in the output, keeping them and placing them on the grid |
+| `search.rs` | Search in the scrollback |
 | `input.rs` | Keys, paste and mouse events as terminal bytes |
-| `settings_screen.rs`, `name_field.rs` | Changing shortcuts, naming tabs |
+| `settings_screen.rs`, `text_field.rs` | The settings screen, and the field for names, colors and searching |
 | `panel.rs`, `hotkey.rs` | The native window and the system-wide shortcut |
 | `panes.rs`, `keymap.rs`, `config.rs`, `theme.rs` | Split layout, shortcuts, settings, colors |
 

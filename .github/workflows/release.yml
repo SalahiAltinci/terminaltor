@@ -1,0 +1,89 @@
+# Adds a signed and notarized app to the release of a tag.
+#
+# Needs a paid Apple Developer account and these repository secrets. Without them, it does
+# nothing.
+#   APPLE_CERTIFICATE           "Developer ID Application" certificate with its key, exported
+#                               as .p12, in base64
+#   APPLE_CERTIFICATE_PASSWORD  the password of that file
+#   APPLE_API_KEY               App Store Connect API key (.p8), as it is
+#   APPLE_API_KEY_ID            its id
+#   APPLE_API_ISSUER            the issuer id shown above the keys
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+    steps:
+      - name: Skip without a certificate
+        if: env.CERTIFICATE == ''
+        run: echo "::notice::No Apple certificate yet, so there is no signed download."
+
+      - uses: actions/checkout@v5
+        if: env.CERTIFICATE != ''
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Import the certificate
+        if: env.CERTIFICATE != ''
+        env:
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          name=$(security find-identity -v -p codesigning "$keychain" |
+            sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          [[ -n "$name" ]] || { echo "::error::Not a Developer ID Application certificate"; exit 1; }
+          echo "SIGN_AS=$name" >> "$GITHUB_ENV"
+
+      - name: Build and sign
+        if: env.CERTIFICATE != ''
+        run: ./scripts/bundle.sh
+
+      - name: Notarize
+        if: env.CERTIFICATE != ''
+        env:
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
+          ditto -c -k --keepParent dist/Terminaltor.app dist/upload.zip
+          xcrun notarytool submit dist/upload.zip --wait --timeout 30m \
+            --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
+          rm "$RUNNER_TEMP/key.p8"
+          xcrun stapler staple dist/Terminaltor.app
+          spctl --assess --type execute --verbose dist/Terminaltor.app
+
+      - name: Add to the release
+        if: env.CERTIFICATE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="dist/Terminaltor-${TAG#v}-$(uname -m).zip"
+          ditto -c -k --keepParent dist/Terminaltor.app "$file"
+          gh release upload "$TAG" "$file" --clobber
