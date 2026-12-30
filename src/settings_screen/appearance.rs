@@ -103,7 +103,7 @@ const SWITCHES: &[Switch] = &[
     Switch {
         table: "window",
         name: "hide_on_focus_loss",
-        label: "Close when you click somewhere else",
+        label: "Close when it loses the focus",
         value: |config| config.window.hide_on_focus_loss,
     },
     Switch {

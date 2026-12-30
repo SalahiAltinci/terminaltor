@@ -66,7 +66,7 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 
 ## Settings
 
-Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when you click somewhere else* on the Window page.
+Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page.
 
 ![Color themes and fonts on the settings screen](assets/settings.png)
 

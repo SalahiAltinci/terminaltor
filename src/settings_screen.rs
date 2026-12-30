@@ -164,6 +164,7 @@ impl SettingsScreen {
             (None, None) if self.page == Page::Shortcuts => "Click a shortcut to change it.".into(),
             (None, None) => "".into(),
         };
+        let line = hsla(mix(theme.background, theme.foreground, 0.2));
         let tabs = [
             ("Shortcuts", Page::Shortcuts),
             ("Appearance", Page::Appearance),
@@ -173,9 +174,12 @@ impl SettingsScreen {
             div()
                 .id(name)
                 .flex_none()
-                .text_size(px(15.0))
-                .text_color(if page == self.page { bright } else { quiet })
-                .hover(|style| style.text_color(bright))
+                .px(px(12.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if page == self.page { accent } else { line })
+                .hover(|style| style.border_color(accent))
                 .cursor_pointer()
                 .child(name)
                 .on_mouse_down(
@@ -190,6 +194,7 @@ impl SettingsScreen {
             div()
                 .id(id)
                 .flex_none()
+                .pl(px(8.0))
                 .text_color(quiet)
                 .hover(|style| style.text_color(bright))
                 .cursor_pointer()
@@ -204,7 +209,7 @@ impl SettingsScreen {
             .pb(px(8.0))
             .flex()
             .items_center()
-            .gap(px(16.0))
+            .gap(px(8.0))
             .children(tabs)
             .child(
                 div()
