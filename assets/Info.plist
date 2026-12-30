@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Terminaltor</string>
+	<key>CFBundleDisplayName</key>
+	<string>Terminaltor</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.salahialtinci.terminaltor</string>
+	<key>CFBundleExecutable</key>
+	<string>terminaltor</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<!-- macOS asks on behalf of the terminal when a program in it needs one of these. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in Terminaltor wants to use the microphone.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in Terminaltor wants to use the camera.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in Terminaltor wants to control another app.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in Terminaltor wants to reach devices on your network.</string>
+</dict>
+</plist>

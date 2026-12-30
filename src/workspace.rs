@@ -1,0 +1,968 @@
+//! The window content: tabs, split panes, the tab bar and the slide animation.
+
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use alacritty_terminal::grid::Scroll;
+use gpui::{
+    AnyElement, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, MouseButton,
+    MouseMoveEvent, Pixels, Render, SharedString, Subscription, Task, Window, canvas, div,
+    prelude::*, px, relative,
+};
+
+use crate::{
+    config,
+    hotkey::Hotkeys,
+    keymap::{self, Command, Run},
+    panel::{Panel, Placement},
+    panes::{Axis, Direction, Divider, PaneId, Tree},
+    settings::Settings,
+    theme::{hsla, mix},
+    view::{PaneEvent, TerminalView},
+};
+
+const TAB_BAR_HEIGHT: Pixels = px(30.0);
+/// Width of the area around a divider that reacts to the mouse.
+const DIVIDER_GRIP: Pixels = px(7.0);
+const RESIZE_STEP: f32 = 0.04;
+/// How long a second key press confirms closing.
+const CONFIRM_TIME: Duration = Duration::from_secs(3);
+
+struct Tab {
+    id: u64,
+    tree: Tree,
+    active: PaneId,
+    zoomed: bool,
+    /// A bell rang while the tab was out of sight.
+    attention: bool,
+    label: SharedString,
+}
+
+struct Pane {
+    view: Entity<TerminalView>,
+    _events: Subscription,
+}
+
+/// What a second press within [`CONFIRM_TIME`] closes.
+#[derive(Clone, Copy, PartialEq)]
+enum Closing {
+    Pane(PaneId),
+    Tab(u64),
+    App,
+}
+
+pub struct Workspace {
+    tabs: Vec<Tab>,
+    active: usize,
+    panes: HashMap<PaneId, Pane>,
+    next_id: u64,
+    /// Has the keyboard while there is no pane.
+    focus: FocusHandle,
+
+    panel: Option<Panel>,
+    hotkeys: Option<Hotkeys>,
+    visible: bool,
+    /// 0 is hidden, 1 is fully open.
+    progress: f32,
+    last_frame: Option<Instant>,
+    full_height: bool,
+
+    notice: Option<SharedString>,
+    confirm: Option<(Closing, Instant)>,
+    config_path: PathBuf,
+    config_time: Option<SystemTime>,
+
+    /// Path of the divider being dragged.
+    dragging: Option<Vec<bool>>,
+    pane_area: Rc<Cell<Bounds<Pixels>>>,
+    _activation: Subscription,
+    _tick: Task<()>,
+}
+
+impl Workspace {
+    pub fn new(
+        config_path: PathBuf,
+        hotkeys: Option<Hotkeys>,
+        panel: Option<Panel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if let Some(panel) = panel.clone() {
+            cx.spawn(async move |_, _| panel.configure()).detach();
+        }
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            let hide = Settings::get(cx).config.window.hide_on_focus_loss;
+            if hide && this.visible && !window.is_window_active() {
+                this.hide(cx);
+            }
+        });
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            panes: HashMap::new(),
+            next_id: 1,
+            focus: cx.focus_handle(),
+            panel,
+            hotkeys,
+            visible: false,
+            progress: 0.0,
+            last_frame: None,
+            full_height: false,
+            notice: None,
+            confirm: None,
+            config_time: config::modified(&config_path),
+            config_path,
+            dragging: None,
+            pane_area: Rc::default(),
+            _activation: activation,
+            _tick: Self::tick(cx),
+        }
+    }
+
+    /// Twice a second while the window is open: follow the config file and the tab names.
+    fn tick(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let updated = this.update(cx, |this, cx| {
+                    if this.visible {
+                        this.reload_config_if_changed(cx);
+                        this.refresh_labels(cx);
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    // Showing and hiding
+
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open_without_keyboard = self.progress == 1.0 && !window.is_window_active();
+        if self.visible && !open_without_keyboard {
+            self.hide(cx);
+        } else {
+            self.show(window, cx);
+        }
+    }
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_config_if_changed(cx);
+        if self.tabs.is_empty() {
+            self.new_tab(window, cx);
+        }
+        self.visible = true;
+        self.last_frame = None;
+        self.clear_attention();
+        self.refresh_labels(cx);
+        self.focus_active(window, cx);
+        let placement = self.placement(cx);
+        self.with_panel(cx, move |panel| panel.show(placement));
+        cx.notify();
+    }
+
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.last_frame = None;
+        self.dragging = None;
+        cx.notify();
+    }
+
+    fn with_panel(&self, cx: &mut Context<Self>, action: impl FnOnce(&Panel) + 'static) {
+        if let Some(panel) = self.panel.clone() {
+            cx.spawn(async move |_, _| action(&panel)).detach();
+        }
+    }
+
+    fn placement(&self, cx: &Context<Self>) -> Placement {
+        let window = &Settings::get(cx).config.window;
+        Placement {
+            width: window.width,
+            height: if self.full_height { 1.0 } else { window.height },
+        }
+    }
+
+    /// Moves the slide forward by the time since the last frame.
+    fn animate(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let target = if self.visible { 1.0 } else { 0.0 };
+        if self.progress == target {
+            return;
+        }
+        let now = Instant::now();
+        let elapsed = now - self.last_frame.unwrap_or(now);
+        self.last_frame = Some(now);
+        let duration = Settings::get(cx).config.window.animation_ms;
+        let step = if duration == 0 {
+            1.0
+        } else {
+            elapsed.as_secs_f32() * 1000.0 / duration as f32
+        };
+        self.progress = if self.visible {
+            (self.progress + step).min(1.0)
+        } else {
+            (self.progress - step).max(0.0)
+        };
+        if self.progress != target {
+            window.request_animation_frame();
+        } else if !self.visible {
+            self.with_panel(cx, Panel::hide);
+        }
+    }
+
+    // Settings
+
+    fn reload_config_if_changed(&mut self, cx: &mut Context<Self>) {
+        let time = config::modified(&self.config_path);
+        // A missing file is usually an editor in the middle of saving.
+        if time.is_none() || time == self.config_time {
+            return;
+        }
+        self.config_time = time;
+        let loaded = config::load(&self.config_path);
+        if loaded.readable {
+            self.apply_config(loaded, cx);
+        } else {
+            // A typo must not take away the shortcuts and colors in use.
+            let problem = loaded.warnings.join(" ");
+            self.notice = Some(format!("{problem} (keeping the previous settings)").into());
+            cx.notify();
+        }
+    }
+
+    pub fn apply_config(&mut self, loaded: config::Loaded, cx: &mut Context<Self>) {
+        let config::Loaded {
+            config,
+            mut warnings,
+            ..
+        } = loaded;
+        if let Some(hotkeys) = &mut self.hotkeys {
+            warnings.extend(hotkeys.set(&config.hotkey.entries()));
+        }
+        keymap::install(&config.keys, cx);
+        cx.set_global(Settings::new(config));
+        for pane in self.panes.values() {
+            pane.view.read(cx).configure(cx);
+        }
+        if self.visible {
+            let placement = self.placement(cx);
+            self.with_panel(cx, move |panel| panel.place(placement));
+        }
+        self.notice = match warnings.as_slice() {
+            [] => None,
+            [only] => Some(only.clone().into()),
+            [first, rest @ ..] => Some(format!("{first} (and {} more)", rest.len()).into()),
+        };
+        self.repaint_all(cx);
+    }
+
+    fn change_font_size(&mut self, change: impl FnOnce(&Settings) -> f32, cx: &mut Context<Self>) {
+        let size = change(Settings::get(cx)).clamp(6.0, 72.0);
+        cx.global_mut::<Settings>().font_size = size;
+        self.repaint_all(cx);
+    }
+
+    fn repaint_all(&self, cx: &mut Context<Self>) {
+        for pane in self.panes.values() {
+            pane.view.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    fn open_config(&self, cx: &mut Context<Self>) {
+        let path = self.config_path.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let open = |arguments: &[&str]| {
+                    std::process::Command::new("/usr/bin/open")
+                        .args(arguments)
+                        .arg(&path)
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .is_ok_and(|status| status.success())
+                };
+                // Without an app for .toml files, use the default text editor.
+                if !open(&[]) {
+                    open(&["-t"]);
+                }
+            })
+            .detach();
+    }
+
+    // Tabs and panes
+
+    fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn new_pane(
+        &mut self,
+        directory: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let id = self.new_id();
+        let view = cx.new(|cx| TerminalView::new(id, directory, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event, window, cx| match event {
+                PaneEvent::Exited => this.remove_pane(id, window, cx),
+                PaneEvent::Bell => this.ring(id, cx),
+                PaneEvent::Problem(problem) => {
+                    this.notice = Some(problem.clone().into());
+                    cx.notify();
+                }
+            },
+        );
+        self.panes.insert(
+            id,
+            Pane {
+                view,
+                _events: events,
+            },
+        );
+        id
+    }
+
+    fn active_view(&self) -> Option<&Entity<TerminalView>> {
+        let tab = self.tabs.get(self.active)?;
+        self.panes.get(&tab.active).map(|pane| &pane.view)
+    }
+
+    fn active_directory(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        self.active_view()?.read(cx).directory()
+    }
+
+    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.active_view().map_or_else(
+            || self.focus.clone(),
+            |view| view.read(cx).focus_handle().clone(),
+        );
+        window.focus(&focus, cx);
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.active_directory(cx);
+        let pane = self.new_pane(directory, window, cx);
+        let tab = Tab {
+            id: self.new_id(),
+            tree: Tree::Pane(pane),
+            active: pane,
+            zoomed: false,
+            attention: false,
+            label: SharedString::default(),
+        };
+        let index = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(index, tab);
+        self.select_tab(index, window, cx);
+    }
+
+    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.tabs.len() {
+            self.active = index;
+            self.clear_attention();
+            self.refresh_labels(cx);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Goes `step` tabs further and wraps around at the ends.
+    fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty() {
+            let index = (self.active as isize + step).rem_euclid(self.tabs.len() as isize);
+            self.select_tab(index as usize, window, cx);
+        }
+    }
+
+    fn move_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        let target = self.active.checked_add_signed(step);
+        if let Some(target) = target.filter(|target| *target < self.tabs.len()) {
+            self.tabs.swap(self.active, target);
+            self.active = target;
+            cx.notify();
+        }
+    }
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.active_directory(cx);
+        if self.tabs.is_empty() {
+            return;
+        }
+        let new = self.new_pane(directory, window, cx);
+        let tab = &mut self.tabs[self.active];
+        tab.tree.split(tab.active, axis, new);
+        tab.active = new;
+        tab.zoomed = false;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn focus_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.active != id
+            && tab.tree.contains(id)
+        {
+            tab.active = id;
+            tab.zoomed = false;
+            self.focus_active(window, cx);
+            self.refresh_labels(cx);
+            cx.notify();
+        }
+    }
+
+    fn focus_neighbor(&mut self, to: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let neighbor = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.tree.neighbor(tab.active, to));
+        if let Some(neighbor) = neighbor {
+            self.focus_pane(neighbor, window, cx);
+        }
+    }
+
+    fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.tree.contains(id)) else {
+            return;
+        };
+        self.panes.remove(&id);
+        let tab = &mut self.tabs[index];
+        let tree = std::mem::replace(&mut tab.tree, Tree::Pane(id));
+        match tree.without(id) {
+            Some(tree) => {
+                tab.tree = tree;
+                tab.zoomed = false;
+                if tab.active == id {
+                    tab.active = tab.tree.panes()[0].0;
+                }
+                self.focus_active(window, cx);
+                cx.notify();
+            }
+            None => self.remove_tab(index, window, cx),
+        }
+    }
+
+    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.remove(index);
+        for (pane, _) in tab.tree.panes() {
+            self.panes.remove(&pane);
+        }
+        if index < self.active || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if self.tabs.is_empty() {
+            // The next time the window opens it gets a new shell.
+            self.hide(cx);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Asks for a second key press when programs would be lost. True means go ahead.
+    fn confirmed(&mut self, closing: Closing, panes: &[PaneId], cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        if let Some((asked, time)) = self.confirm.take()
+            && asked == closing
+            && now - time < CONFIRM_TIME
+        {
+            self.notice = None;
+            return true;
+        }
+        let programs: Vec<String> = panes
+            .iter()
+            .filter_map(|id| self.panes.get(id)?.view.read(cx).running_program())
+            .collect();
+        let subject = match programs.as_slice() {
+            [] => return true,
+            [program] => format!("{program} is still running"),
+            _ => format!("{} programs are still running", programs.len()),
+        };
+        let action = if closing == Closing::App {
+            "quit"
+        } else {
+            "close"
+        };
+        self.notice = Some(format!("{subject}. Do that again to {action} anyway.").into());
+        self.confirm = Some((closing, now));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONFIRM_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.confirm.is_some_and(|(_, time)| time == now) {
+                    this.confirm = None;
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        false
+    }
+
+    fn close_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let pane = tab.active;
+        if self.confirmed(Closing::Pane(pane), &[pane], cx) {
+            self.remove_pane(pane, window, cx);
+        }
+    }
+
+    fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let panes: Vec<PaneId> = self.tabs[index]
+            .tree
+            .panes()
+            .iter()
+            .map(|pane| pane.0)
+            .collect();
+        if self.confirmed(Closing::Tab(id), &panes, cx) {
+            self.remove_tab(index, window, cx);
+        }
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        if self.confirmed(Closing::App, &panes, cx) {
+            cx.quit();
+        }
+    }
+
+    fn ring(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let on_screen = self.visible.then_some(self.active);
+        if let Some(index) = self.tabs.iter().position(|tab| tab.tree.contains(pane))
+            && on_screen != Some(index)
+        {
+            self.tabs[index].attention = true;
+            cx.notify();
+        }
+    }
+
+    fn clear_attention(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.attention = false;
+        }
+    }
+
+    fn refresh_labels(&mut self, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            if let Some(pane) = self.panes.get(&tab.active) {
+                let label = pane.view.update(cx, |view, _| view.label());
+                if tab.label != label {
+                    tab.label = label.into();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, Run(command): &Run, window: &mut Window, cx: &mut Context<Self>) {
+        match *command {
+            Command::NewTab => self.new_tab(window, cx),
+            Command::ClosePane => self.close_active_pane(window, cx),
+            Command::NextTab => self.cycle_tab(1, window, cx),
+            Command::PreviousTab => self.cycle_tab(-1, window, cx),
+            Command::MoveTabRight => self.move_tab(1, cx),
+            Command::MoveTabLeft => self.move_tab(-1, cx),
+            Command::SelectTab(index) => self.select_tab(index, window, cx),
+            Command::LastTab => self.select_tab(self.tabs.len().saturating_sub(1), window, cx),
+            Command::SplitRight => self.split(Axis::Horizontal, window, cx),
+            Command::SplitDown => self.split(Axis::Vertical, window, cx),
+            Command::Focus(direction) => self.focus_neighbor(direction, window, cx),
+            Command::Resize(direction) => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.tree.nudge(tab.active, direction, RESIZE_STEP);
+                    cx.notify();
+                }
+            }
+            Command::ZoomPane => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.zoomed = !tab.zoomed && matches!(tab.tree, Tree::Split { .. });
+                    cx.notify();
+                }
+            }
+            Command::IncreaseFont => self.change_font_size(|now| now.font_size + 1.0, cx),
+            Command::DecreaseFont => self.change_font_size(|now| now.font_size - 1.0, cx),
+            Command::ResetFont => self.change_font_size(|now| now.config.font.size, cx),
+            Command::ToggleFullHeight => {
+                self.full_height = !self.full_height;
+                let placement = self.placement(cx);
+                self.with_panel(cx, move |panel| panel.place(placement));
+                cx.notify();
+            }
+            Command::OpenConfig => self.open_config(cx),
+            Command::Hide => self.hide(cx),
+            Command::Quit => self.quit(cx),
+            Command::Copy
+            | Command::Paste
+            | Command::SelectAll
+            | Command::Clear
+            | Command::ScrollPageUp
+            | Command::ScrollPageDown
+            | Command::ScrollToTop
+            | Command::ScrollToBottom => self.run_in_pane(*command, cx),
+        }
+    }
+
+    fn run_in_pane(&self, command: Command, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view().cloned() else {
+            return;
+        };
+        view.update(cx, |view, cx| match command {
+            Command::Copy => view.copy(cx),
+            Command::Paste => view.paste(cx),
+            Command::SelectAll => view.select_all(cx),
+            Command::Clear => view.clear(cx),
+            Command::ScrollPageUp => view.scroll(Scroll::PageUp, cx),
+            Command::ScrollPageDown => view.scroll(Scroll::PageDown, cx),
+            Command::ScrollToTop => view.scroll(Scroll::Top, cx),
+            Command::ScrollToBottom => view.scroll(Scroll::Bottom, cx),
+            _ => {}
+        });
+    }
+
+    fn on_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.dragging.clone() else {
+            return;
+        };
+        if !event.dragging() {
+            self.dragging = None;
+            return;
+        }
+        let area = self.pane_area.get();
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if let Some(divider) = tab.tree.dividers().into_iter().find(|it| it.path == path) {
+            let ratio = match divider.axis {
+                Axis::Horizontal => {
+                    let x = (event.position.x - area.left()) / area.size.width;
+                    (x - divider.area.x) / divider.area.width
+                }
+                Axis::Vertical => {
+                    let y = (event.position.y - area.top()) / area.size.height;
+                    (y - divider.area.y) / divider.area.height
+                }
+            };
+            if ratio.is_finite() {
+                tab.tree.set_ratio(&path, ratio);
+                cx.notify();
+            }
+        }
+    }
+
+    // Rendering
+
+    fn render_panes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Vec::new();
+        };
+        let theme = &Settings::get(cx).theme;
+        let shade = hsla(theme.background).opacity(0.35);
+        let line = hsla(mix(theme.background, theme.foreground, 0.16));
+
+        if tab.zoomed {
+            return self
+                .panes
+                .get(&tab.active)
+                .map(|pane| {
+                    div()
+                        .size_full()
+                        .child(pane.view.clone())
+                        .into_any_element()
+                })
+                .into_iter()
+                .collect();
+        }
+
+        let mut elements = Vec::new();
+        for (id, area) in tab.tree.panes() {
+            let Some(pane) = self.panes.get(&id) else {
+                continue;
+            };
+            elements.push(
+                div()
+                    .id(("pane", id))
+                    .absolute()
+                    .left(relative(area.x))
+                    .top(relative(area.y))
+                    .w(relative(area.width))
+                    .h(relative(area.height))
+                    .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                        this.focus_pane(id, window, cx);
+                    }))
+                    .child(pane.view.clone())
+                    // Inactive panes step back a little.
+                    .when(id != tab.active, |this| {
+                        this.child(div().absolute().inset_0().bg(shade))
+                    })
+                    .into_any_element(),
+            );
+        }
+        for (index, divider) in tab.tree.dividers().into_iter().enumerate() {
+            let Divider {
+                path,
+                axis,
+                area,
+                ratio,
+            } = divider;
+            let grip = div()
+                .id(("divider", index))
+                .absolute()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.dragging = Some(path.clone())),
+                );
+            let half = -DIVIDER_GRIP / 2.0;
+            elements.push(match axis {
+                Axis::Horizontal => grip
+                    .left(relative(area.x + area.width * ratio))
+                    .top(relative(area.y))
+                    .h(relative(area.height))
+                    .w(DIVIDER_GRIP)
+                    .ml(half)
+                    .flex()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(div().h_full().w(px(1.0)).bg(line))
+                    .into_any_element(),
+                Axis::Vertical => grip
+                    .top(relative(area.y + area.height * ratio))
+                    .left(relative(area.x))
+                    .w(relative(area.width))
+                    .h(DIVIDER_GRIP)
+                    .mt(half)
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .child(div().w_full().h(px(1.0)).bg(line))
+                    .into_any_element(),
+            });
+        }
+        elements
+    }
+
+    fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+        let theme = &Settings::get(cx).theme;
+        let accent = hsla(theme.accent);
+        let bright = hsla(theme.foreground);
+        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let hover = hsla(mix(theme.background, theme.foreground, 0.08));
+        let active = index == self.active;
+        let id = tab.id;
+        let group = SharedString::from(format!("tab-{id}"));
+
+        div()
+            .id(("tab", id))
+            .group(group.clone())
+            .relative()
+            .h_full()
+            .min_w(px(96.0))
+            .max_w(px(220.0))
+            .pl(px(12.0))
+            .pr(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_color(if active { bright } else { quiet })
+            .when(!active, |this| this.hover(|style| style.bg(hover)))
+            // The mark touches the terminal above, the tab hangs from it.
+            .when(active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(accent),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.select_tab(index, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)),
+            )
+            .when(tab.attention, |this| {
+                this.child(div().flex_none().size(px(6.0)).rounded_full().bg(accent))
+            })
+            .child(div().flex_1().truncate().child(tab.label.clone()))
+            .child(
+                div()
+                    .id(("close-tab", id))
+                    .flex_none()
+                    .size(px(16.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(quiet)
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
+                    .hover(|style| style.bg(hover).text_color(bright))
+                    .child("×")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(id, window, cx);
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = &Settings::get(cx).theme;
+        let line = hsla(mix(theme.background, theme.foreground, 0.12));
+        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let bright = hsla(theme.foreground);
+        let tabs: Vec<AnyElement> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| self.render_tab(index, tab, cx))
+            .collect();
+        div()
+            .flex_none()
+            .h(TAB_BAR_HEIGHT)
+            .w_full()
+            .flex()
+            .border_t_1()
+            .border_color(line)
+            .text_size(px(12.0))
+            .children(tabs)
+            .child(
+                div()
+                    .id("new-tab")
+                    .h_full()
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(15.0))
+                    .text_color(quiet)
+                    .hover(|style| style.text_color(bright))
+                    .child("+")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.notice.clone()?;
+        let theme = &Settings::get(cx).theme;
+        Some(
+            div()
+                .id("notice")
+                // Floats above the panes. Taking space would resize every program.
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .occlude()
+                .px(px(12.0))
+                .py(px(5.0))
+                .bg(hsla(mix(theme.background, theme.accent, 0.18)))
+                .text_size(px(12.0))
+                .text_color(hsla(theme.foreground))
+                .child(notice)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.animate(window, cx);
+        // Fast start, soft landing.
+        let eased = 1.0 - (1.0 - self.progress).powi(3);
+        let settings = Settings::get(cx);
+        let background = hsla(settings.theme.background).opacity(settings.config.window.opacity);
+        let full_size = self.full_height || settings.config.window.height >= 1.0;
+        let pane_area = self.pane_area.clone();
+
+        div()
+            .id("workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::run))
+            .on_mouse_move(cx.listener(Self::on_drag))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(relative(eased - 1.0))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(background)
+                    .when(!full_size, |this| this.rounded_b(px(10.0)))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(
+                                canvas(move |bounds, _, _| pane_area.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                            .children(self.render_panes(cx))
+                            .children(self.render_notice(cx)),
+                    )
+                    .child(self.render_tab_bar(cx)),
+            )
+    }
+}

@@ -1,0 +1,896 @@
+//! One pane: paints a terminal and feeds it keyboard and mouse input.
+
+use std::{ops::Range, path::PathBuf, time::Duration};
+
+use alacritty_terminal::{
+    event::Event,
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point as GridPoint, Side},
+    selection::{Selection, SelectionType},
+    term::{TermMode, viewport_to_point},
+    vte::ansi::CursorShape,
+};
+use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementInputHandler,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
+    ShapedLine, StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, canvas, div, fill, outline, point, prelude::*, px, size,
+};
+
+use crate::{
+    config,
+    grid::{self, Cursor, Frame, Run, Style},
+    input::{self, MouseAction},
+    settings::{CellSize, Settings},
+    terminal::{GridSize, Terminal},
+    theme::{self, hsla},
+};
+
+const PADDING_X: Pixels = px(8.0);
+const PADDING_Y: Pixels = px(6.0);
+
+pub enum PaneEvent {
+    /// The shell has ended.
+    Exited,
+    Bell,
+    Problem(String),
+}
+
+enum State {
+    /// Waits for the first layout, so the shell starts with the right size.
+    Waiting(Option<PathBuf>),
+    Running(Terminal),
+    Failed(String),
+}
+
+/// Where the grid was painted last.
+#[derive(Clone, Copy)]
+struct Geometry {
+    origin: Point<Pixels>,
+    cell: CellSize,
+}
+
+pub struct TerminalView {
+    id: u64,
+    state: State,
+    focus: FocusHandle,
+    title: Option<String>,
+    geometry: Geometry,
+    /// Text an input method or dead key is still composing.
+    composing: Option<String>,
+    selecting: bool,
+    last_mouse_cell: Option<(usize, usize)>,
+    scroll_remainder: Pixels,
+    reported_focus: bool,
+    _events: Option<Task<()>>,
+}
+
+impl EventEmitter<PaneEvent> for TerminalView {}
+
+struct Painted {
+    frame: Frame,
+    geometry: Geometry,
+    runs: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor_text: Option<(Point<Pixels>, ShapedLine)>,
+    composing: Option<(Point<Pixels>, ShapedLine)>,
+    message: Option<ShapedLine>,
+    active: bool,
+}
+
+impl TerminalView {
+    pub fn new(id: u64, directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        Self {
+            id,
+            state: State::Waiting(directory),
+            focus: cx.focus_handle(),
+            title: None,
+            geometry: Geometry {
+                origin: Point::default(),
+                cell: CellSize {
+                    width: px(8.0),
+                    height: px(16.0),
+                },
+            },
+            composing: None,
+            selecting: false,
+            last_mouse_cell: None,
+            scroll_remainder: px(0.0),
+            reported_focus: false,
+            _events: None,
+        }
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    fn terminal(&self) -> Option<&Terminal> {
+        match &self.state {
+            State::Running(terminal) => Some(terminal),
+            _ => None,
+        }
+    }
+
+    pub fn directory(&self) -> Option<PathBuf> {
+        match &self.state {
+            State::Waiting(directory) => directory.clone(),
+            State::Running(terminal) => terminal.directory(),
+            State::Failed(_) => None,
+        }
+    }
+
+    pub fn running_program(&self) -> Option<String> {
+        self.terminal()?.running_program()
+    }
+
+    /// Text for the tab: the running program's title, or the folder of a waiting shell.
+    pub fn label(&mut self) -> String {
+        if let Some(program) = self.running_program() {
+            return self.title.clone().unwrap_or(program);
+        }
+        self.title = None;
+        match self.directory() {
+            Some(directory) if directory == config::home() => "~".into(),
+            Some(directory) => directory
+                .file_name()
+                .map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned()),
+            None => "shell".into(),
+        }
+    }
+
+    pub fn configure(&self, cx: &App) {
+        if let Some(terminal) = self.terminal() {
+            terminal.configure(&Settings::get(cx).config.terminal);
+        }
+    }
+
+    fn start(&mut self, directory: Option<PathBuf>, size: GridSize, cx: &mut Context<Self>) {
+        let mut config = Settings::get(cx).config.terminal.clone();
+        let mut result = Terminal::spawn(&config, directory.clone(), size, self.id);
+        if let Err(error) = &result
+            && !config.shell.is_empty()
+        {
+            cx.emit(PaneEvent::Problem(format!(
+                "terminal.shell: {error}. Using your login shell."
+            )));
+            config.shell.clear();
+            result = Terminal::spawn(&config, directory, size, self.id);
+        }
+        match result {
+            Ok((terminal, events)) => {
+                self.state = State::Running(terminal);
+                self._events = Some(Self::listen(events, cx));
+            }
+            Err(error) => self.state = State::Failed(format!("Could not start a shell: {error}")),
+        }
+    }
+
+    fn listen(mut events: UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                // Take everything that has piled up, so heavy output repaints once.
+                let mut batch = vec![event];
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                let handled = this.update(cx, |this, cx| {
+                    for event in batch {
+                        this.handle_event(event, cx);
+                    }
+                    cx.notify();
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal() else {
+            return;
+        };
+        match event {
+            Event::PtyWrite(text) => terminal.write(text.into_bytes()),
+            Event::ColorRequest(index, format) => {
+                let color = Settings::get(cx)
+                    .theme
+                    .index(index, terminal.term.lock().colors());
+                terminal.write(format(theme::unpack(color)).into_bytes());
+            }
+            Event::TextAreaSizeRequest(format) => {
+                terminal.write(format(terminal.size().into()).into_bytes());
+            }
+            Event::ClipboardStore(_, text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Event::Title(title) => self.title = Some(title).filter(|title| !title.is_empty()),
+            Event::ResetTitle => self.title = None,
+            Event::Bell => cx.emit(PaneEvent::Bell),
+            Event::Exit => cx.emit(PaneEvent::Exited),
+            // Programs may not read the clipboard.
+            Event::ClipboardLoad(..)
+            | Event::Wakeup
+            | Event::ChildExit(_)
+            | Event::CursorBlinkingChange
+            | Event::MouseCursorDirty => {}
+        }
+    }
+
+    /// Sends what the user typed and returns to the live screen.
+    fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal() {
+            let mut term = terminal.term.lock();
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+            drop(term);
+            terminal.write(bytes);
+            cx.notify();
+        }
+    }
+
+    fn mode(&self) -> TermMode {
+        self.terminal()
+            .map_or(TermMode::NONE, |terminal| *terminal.term.lock().mode())
+    }
+
+    pub fn copy(&self, cx: &mut Context<Self>) {
+        let text = self
+            .terminal()
+            .and_then(|terminal| terminal.term.lock().selection_to_string());
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.send(input::encode_paste(&text, self.mode()), cx);
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal() {
+            let mut term = terminal.term.lock();
+            let start = GridPoint::new(term.topmost_line(), Column(0));
+            let end = GridPoint::new(term.bottommost_line(), term.last_column());
+            let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+            selection.update(end, Side::Right);
+            term.selection = Some(selection);
+            cx.notify();
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal() else {
+            return;
+        };
+        if terminal.running_program().is_none() {
+            // The shell clears its screen and draws the prompt again.
+            terminal.write(b"\x0c".as_slice());
+        }
+        cx.spawn(async move |this, cx| {
+            // By then the old screen has moved into the history as well.
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(terminal) = this.terminal() {
+                    terminal.term.lock().grid_mut().clear_history();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn scroll(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal() {
+            terminal.term.lock().scroll_display(scroll);
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let option_as_meta = Settings::get(cx).config.terminal.option_as_meta;
+        if let Some(bytes) = input::encode_key(&event.keystroke, self.mode(), option_as_meta) {
+            self.send(bytes, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Column and line on the screen, and which half of the cell. `None` without a shell.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize, Side)> {
+        let size = self.terminal()?.size();
+        let x = (position.x - self.geometry.origin.x) / self.geometry.cell.width;
+        let y = (position.y - self.geometry.origin.y) / self.geometry.cell.height;
+        let column = (x.max(0.0) as usize).min(size.columns - 1);
+        let line = (y.max(0.0) as usize).min(size.lines - 1);
+        let side = if x - column as f32 >= 0.5 {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        Some((column, line, side))
+    }
+
+    fn report_mouse(&self, action: MouseAction, column: usize, line: usize, window: &Window) {
+        if let Some(terminal) = self.terminal()
+            && let Some(bytes) =
+                input::encode_mouse(action, column, line, window.modifiers(), self.mode())
+        {
+            terminal.write(bytes);
+        }
+    }
+
+    /// Whether the program wants mouse events. Shift gives the mouse back to the user.
+    fn program_uses_mouse(&self, shift: bool) -> bool {
+        !shift && self.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let Some((column, line, side)) = self.cell_at(event.position) else {
+            return;
+        };
+        self.last_mouse_cell = Some((column, line));
+
+        if self.program_uses_mouse(event.modifiers.shift) && !event.modifiers.platform {
+            if let Some(button) = button_code(event.button) {
+                self.report_mouse(MouseAction::Press(button), column, line, window);
+            }
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+
+        let Some(terminal) = self.terminal() else {
+            return;
+        };
+        let mut term = terminal.term.lock();
+        let offset = term.grid().display_offset();
+        let clicked = viewport_to_point(offset, GridPoint::new(line, Column(column)));
+
+        if event.modifiers.platform {
+            let link = grid::link_at(&term, clicked);
+            drop(term);
+            if let Some(link) = link {
+                cx.open_url(&link);
+            }
+            return;
+        }
+
+        if event.modifiers.shift
+            && let Some(selection) = &mut term.selection
+        {
+            selection.update(clicked, side);
+        } else {
+            let kind = match event.click_count {
+                2 => SelectionType::Semantic,
+                count if count >= 3 => SelectionType::Lines,
+                _ if event.modifiers.alt => SelectionType::Block,
+                _ => SelectionType::Simple,
+            };
+            term.selection = Some(Selection::new(kind, clicked, side));
+        }
+        drop(term);
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some((column, line, side)) = self.cell_at(event.position) else {
+            return;
+        };
+        if self.selecting {
+            let geometry = self.geometry;
+            let Some(terminal) = self.terminal() else {
+                return;
+            };
+            let bottom = geometry.origin.y + geometry.cell.height * terminal.size().lines as f32;
+            let mut term = terminal.term.lock();
+            if event.position.y < geometry.origin.y {
+                term.scroll_display(Scroll::Delta(1));
+            } else if event.position.y > bottom {
+                term.scroll_display(Scroll::Delta(-1));
+            }
+            let offset = term.grid().display_offset();
+            let current = viewport_to_point(offset, GridPoint::new(line, Column(column)));
+            if let Some(selection) = &mut term.selection {
+                selection.update(current, side);
+            }
+            drop(term);
+            cx.notify();
+            return;
+        }
+
+        if self.last_mouse_cell == Some((column, line)) {
+            return;
+        }
+        self.last_mouse_cell = Some((column, line));
+        let mode = self.mode();
+        let button = event.pressed_button.and_then(button_code);
+        let wanted = mode.contains(TermMode::MOUSE_MOTION)
+            || mode.contains(TermMode::MOUSE_DRAG) && button.is_some();
+        if wanted && !event.modifiers.shift {
+            self.report_mouse(MouseAction::Move(button.unwrap_or(3)), column, line, window);
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.selecting && event.button == MouseButton::Left {
+            self.selecting = false;
+            if let Some(terminal) = self.terminal() {
+                let mut term = terminal.term.lock();
+                if term.selection.as_ref().is_some_and(Selection::is_empty) {
+                    term.selection = None;
+                }
+            }
+            if Settings::get(cx).config.terminal.copy_on_select {
+                self.copy(cx);
+            }
+            cx.notify();
+        } else if self.program_uses_mouse(event.modifiers.shift)
+            && let Some((column, line, _)) = self.cell_at(event.position)
+            && let Some(button) = button_code(event.button)
+        {
+            self.report_mouse(MouseAction::Release(button), column, line, window);
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let height = self.geometry.cell.height;
+        self.scroll_remainder += event.delta.pixel_delta(height).y;
+        let lines = (self.scroll_remainder / height).trunc() as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_remainder -= height * lines as f32;
+
+        let mode = self.mode();
+        if self.program_uses_mouse(event.modifiers.shift) {
+            let Some((column, line, _)) = self.cell_at(event.position) else {
+                return;
+            };
+            let wheel = if lines > 0 {
+                MouseAction::WheelUp
+            } else {
+                MouseAction::WheelDown
+            };
+            for _ in 0..lines.abs() {
+                self.report_mouse(wheel, column, line, window);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !event.modifiers.shift
+        {
+            // Pagers and editors without mouse support scroll with the arrow keys.
+            let start = if mode.contains(TermMode::APP_CURSOR) {
+                "\x1bO"
+            } else {
+                "\x1b["
+            };
+            let arrow = if lines > 0 { "A" } else { "B" };
+            if let Some(terminal) = self.terminal() {
+                let keys = format!("{start}{arrow}").repeat(lines.unsigned_abs() as usize);
+                terminal.write(keys.into_bytes());
+            }
+        } else {
+            self.scroll(Scroll::Delta(lines), cx);
+        }
+    }
+
+    fn on_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let quoted: Vec<String> = paths
+            .paths()
+            .iter()
+            .map(|path| input::quote_path(&path.to_string_lossy()))
+            .collect();
+        let text = format!("{} ", quoted.join(" "));
+        self.send(input::encode_paste(&text, self.mode()), cx);
+        window.focus(&self.focus, cx);
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Painted {
+        let cell = Settings::get(cx).cell_size(cx);
+        let scale = window.scale_factor();
+        let snap = |value: Pixels| (value * scale).round() / scale;
+        let geometry = Geometry {
+            origin: point(
+                snap(bounds.left() + PADDING_X),
+                snap(bounds.top() + PADDING_Y),
+            ),
+            cell,
+        };
+        self.geometry = geometry;
+
+        let count = |space: Pixels, cell: Pixels, least: usize| {
+            ((space / cell).floor().max(0.0) as usize).max(least)
+        };
+        let grid_size = GridSize {
+            columns: count(bounds.size.width - PADDING_X * 2.0, cell.width, 2),
+            lines: count(bounds.size.height - PADDING_Y * 2.0, cell.height, 1),
+            cell_width: (f32::from(cell.width) * scale).round() as u16,
+            cell_height: (f32::from(cell.height) * scale).round() as u16,
+        };
+        match &mut self.state {
+            State::Waiting(directory) => {
+                let directory = directory.take();
+                self.start(directory, grid_size, cx);
+            }
+            State::Running(terminal) => terminal.resize(grid_size),
+            State::Failed(_) => {}
+        }
+
+        let active = self.focus.is_focused(window) && window.is_window_active();
+        if active != self.reported_focus {
+            self.reported_focus = active;
+            if self.mode().contains(TermMode::FOCUS_IN_OUT)
+                && let Some(terminal) = self.terminal()
+            {
+                let report: &[u8] = if active { b"\x1b[I" } else { b"\x1b[O" };
+                terminal.write(report.to_vec());
+            }
+        }
+
+        let settings = Settings::get(cx);
+        let frame = self.terminal().map_or_else(Frame::default, |terminal| {
+            grid::snapshot(&terminal.term.lock(), &settings.theme)
+        });
+        let at = |line: usize, column: usize| {
+            geometry.origin + point(cell.width * column as f32, cell.height * line as f32)
+        };
+        let shape = |run: &Run| {
+            (
+                at(run.line, run.column),
+                shape_run(&run.text, run.style, cell.width, settings, window),
+            )
+        };
+        let runs = frame.runs.iter().map(shape).collect();
+        let cursor_text = frame
+            .cursor
+            .as_ref()
+            .filter(|cursor| active && cursor.shape == CursorShape::Block)
+            .and_then(|cursor| cursor.text.as_ref())
+            .map(shape);
+        let plain = Style {
+            color: settings.theme.foreground,
+            bold: false,
+            italic: false,
+            underline: None,
+            strikeout: false,
+        };
+        let composing = self.composing.as_ref().map(|text| {
+            let position = frame
+                .cursor
+                .as_ref()
+                .map_or(geometry.origin, |cursor| at(cursor.line, cursor.column));
+            let underline = Some(grid::Underline {
+                color: plain.color,
+                wavy: false,
+            });
+            let style = Style { underline, ..plain };
+            (
+                position,
+                shape_run(text, style, cell.width, settings, window),
+            )
+        });
+        let message = match &self.state {
+            State::Failed(message) => Some(shape_run(message, plain, cell.width, settings, window)),
+            _ => None,
+        };
+        Painted {
+            frame,
+            geometry,
+            runs,
+            cursor_text,
+            composing,
+            message,
+            active,
+        }
+    }
+}
+
+fn button_code(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+fn shape_run(
+    text: &str,
+    style: Style,
+    cell_width: Pixels,
+    settings: &Settings,
+    window: &Window,
+) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: settings.font(style.bold, style.italic),
+        color: hsla(style.color),
+        background_color: None,
+        underline: style.underline.map(|underline| UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(hsla(underline.color)),
+            wavy: underline.wavy,
+        }),
+        strikethrough: style.strikeout.then(|| StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(hsla(style.color)),
+        }),
+    };
+    // Lone symbols keep their own shape, everything else sticks to the grid.
+    let force_width = text.chars().nth(1).map(|_| cell_width);
+    window.text_system().shape_line(
+        text.to_string().into(),
+        px(settings.font_size),
+        &[run],
+        force_width,
+    )
+}
+
+fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let Painted {
+        frame,
+        geometry,
+        runs,
+        cursor_text,
+        composing,
+        message,
+        active,
+    } = painted;
+    let Geometry { origin, cell } = geometry;
+    let scale = window.scale_factor();
+    let snap = |value: Pixels| (value * scale).round() / scale;
+    let paint_text =
+        |(position, line): (Point<Pixels>, ShapedLine), window: &mut Window, cx: &mut App| {
+            // Fails only when a glyph cannot be drawn. The rest of the screen still can.
+            let _ = line.paint(position, cell.height, TextAlign::Left, None, window, cx);
+        };
+
+    // Edges are rounded the same way everywhere, so neighbors meet without gaps.
+    let area = |line: usize, left: f32, right: f32, top: f32, bottom: f32| {
+        let y = origin.y + cell.height * line as f32;
+        Bounds::from_corners(
+            point(
+                snap(origin.x + cell.width * left),
+                snap(y + cell.height * top),
+            ),
+            point(
+                snap(origin.x + cell.width * right),
+                snap(y + cell.height * bottom),
+            ),
+        )
+    };
+
+    for item in &frame.fills {
+        let (left, right) = (item.columns.start as f32, item.columns.end as f32);
+        window.paint_quad(fill(
+            area(item.line, left, right, 0.0, 1.0),
+            hsla(item.color),
+        ));
+    }
+    for block in &frame.blocks {
+        let [left, top, right, bottom] = block.area;
+        let column = block.column as f32;
+        let bounds = area(block.line, column + left, column + right, top, bottom);
+        window.paint_quad(fill(bounds, hsla(block.color).opacity(block.alpha)));
+    }
+    for run in runs {
+        paint_text(run, window, cx);
+    }
+
+    if let Some(Cursor {
+        line,
+        column,
+        width,
+        shape,
+        color,
+        ..
+    }) = frame.cursor
+    {
+        let (left, right) = (column as f32, (column + width) as f32);
+        let cell_area = area(line, left, right, 0.0, 1.0);
+        let color = hsla(color);
+        if composing.is_none() {
+            match shape {
+                _ if !active => {
+                    window.paint_quad(outline(cell_area, color, Default::default()));
+                }
+                CursorShape::Block => window.paint_quad(fill(cell_area, color)),
+                CursorShape::Beam => {
+                    let beam = Bounds::new(cell_area.origin, size(px(2.0), cell_area.size.height));
+                    window.paint_quad(fill(beam, color));
+                }
+                CursorShape::Underline => {
+                    let top = cell_area.bottom() - px(2.0);
+                    let line = Bounds::from_corners(
+                        point(cell_area.left(), top),
+                        cell_area.bottom_right(),
+                    );
+                    window.paint_quad(fill(line, color));
+                }
+                CursorShape::HollowBlock => {
+                    window.paint_quad(outline(cell_area, color, Default::default()));
+                }
+                CursorShape::Hidden => {}
+            }
+            if let Some(text) = cursor_text {
+                paint_text(text, window, cx);
+            }
+        }
+    }
+
+    if let Some((position, line)) = composing {
+        let background = hsla(Settings::get(cx).theme.background);
+        let covered = Bounds::new(position, size(line.width(), cell.height));
+        window.paint_quad(fill(covered, background));
+        paint_text((position, line), window, cx);
+    }
+    if let Some(line) = message {
+        paint_text(
+            (point(bounds.left() + PADDING_X, origin.y), line),
+            window,
+            cx,
+        );
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let focus = self.focus.clone();
+        let grid = canvas(
+            {
+                let view = view.clone();
+                move |bounds, window, cx| {
+                    view.update(cx, |view, cx| view.layout(bounds, window, cx))
+                }
+            },
+            move |bounds, painted, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                // Listen on the whole window, so a selection can leave the pane.
+                window.on_mouse_event({
+                    let view = view.clone();
+                    move |event: &MouseMoveEvent, phase, window, cx| {
+                        view.update(cx, |view, cx| {
+                            if phase == DispatchPhase::Bubble
+                                && (view.selecting || bounds.contains(&event.position))
+                            {
+                                view.on_mouse_move(event, window, cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    view.update(cx, |view, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && (view.selecting || bounds.contains(&event.position))
+                        {
+                            view.on_mouse_up(event, window, cx);
+                        }
+                    });
+                });
+                paint(painted, bounds, window, cx);
+            },
+        )
+        .size_full();
+
+        div()
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_drop(cx.listener(Self::on_drop))
+            .child(grid)
+    }
+}
+
+/// Text input from macOS. A terminal has no editable document, so only the text that is
+/// being composed counts as content.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        self.composing.clone()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.composing.as_deref().map_or(0, utf16_length);
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.composing.as_deref().map(|text| 0..utf16_length(text))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = None;
+        self.send(text.as_bytes().to_vec(), cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = Some(text.to_string()).filter(|text| !text.is_empty());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let term = self.terminal()?.term.lock();
+        let cursor = term.grid().cursor.point;
+        let line = (cursor.line - Line(0)).0.max(0) as f32;
+        let Geometry { origin, cell } = self.geometry;
+        Some(Bounds::new(
+            origin + point(cell.width * cursor.column.0 as f32, cell.height * line),
+            size(cell.width, cell.height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+fn utf16_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}

@@ -1,0 +1,98 @@
+//! Terminaltor, a drop-down terminal for macOS.
+
+pub mod config;
+pub mod grid;
+pub mod hotkey;
+pub mod input;
+pub mod keymap;
+pub mod panel;
+pub mod panes;
+pub mod settings;
+pub mod terminal;
+pub mod theme;
+pub mod view;
+pub mod workspace;
+
+use std::{cell::OnceCell, rc::Rc};
+
+use futures::StreamExt;
+use gpui::{
+    ActivationPolicy, App, AppContext, Bounds, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, px, size,
+};
+
+use crate::{
+    config::Config, hotkey::Hotkeys, panel::Panel, settings::Settings, workspace::Workspace,
+};
+
+/// Runs the app until it quits.
+pub fn run() {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { terminal::clean_environment() };
+
+    let app = gpui_platform::application();
+    let main_window: Rc<OnceCell<WindowHandle<Workspace>>> = Rc::default();
+    // Opening the app again, for example from Finder or Spotlight, shows the window.
+    app.on_reopen({
+        let main_window = main_window.clone();
+        move |cx| {
+            if let Some(window) = main_window.get() {
+                let _ = window.update(cx, |workspace, window, cx| workspace.show(window, cx));
+            }
+        }
+    });
+    app.run(move |cx| start(main_window, cx));
+}
+
+fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
+    // No Dock icon, no menu bar: the app lives behind its shortcut.
+    cx.set_activation_policy(ActivationPolicy::Accessory);
+
+    let config_path = config::path();
+    let loaded = config::load(&config_path);
+    cx.set_global(Settings::new(Config::default()));
+
+    let (hotkeys, mut presses) = Hotkeys::new();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(900.0), px(500.0)),
+            cx,
+        ))),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..WindowOptions::default()
+    };
+    let opening = cx.open_window(options, |window, cx| {
+        cx.new(|cx| {
+            let mut workspace =
+                Workspace::new(config_path, Some(hotkeys), Panel::of(window), window, cx);
+            workspace.apply_config(loaded, cx);
+            workspace.show(window, cx);
+            workspace
+        })
+    });
+
+    cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("terminaltor: could not open a window: {error}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        };
+        let _ = main_window.set(window);
+        while presses.next().await.is_some() {
+            let toggled = window.update(cx, |workspace, window, cx| workspace.toggle(window, cx));
+            if toggled.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}

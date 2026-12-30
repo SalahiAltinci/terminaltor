@@ -1,0 +1,92 @@
+# Terminaltor settings. Changes apply as soon as you save this file.
+# Delete the file to get this default version back.
+
+# System-wide shortcut that opens the terminal, and closes it when it is open.
+# Use a list for several: hotkey = ["ctrl+f12", "alt+space"]
+#
+# On Mac keyboards F12 is the volume key, so you press fn together with it. To drop
+# the fn, turn on System Settings > Keyboard > Keyboard Shortcuts > Function Keys >
+# "Use F1, F2, etc. keys as standard function keys".
+#
+# Letters, digits, f1 to f20, space, tab, and names such as backquote, minus, comma.
+# These names mean the key's position on a US keyboard. On ISO keyboards the key to
+# the left of 1 is intlbackslash.
+hotkey = "ctrl+f12"
+
+[window]
+height = 0.5                # share of the screen, 0.1 to 1.0
+width = 1.0                 # share of the screen, 0.2 to 1.0
+opacity = 0.96              # background only, 0.2 to 1.0
+animation_ms = 140          # 0 turns the slide off
+hide_on_focus_loss = true   # hide when you click another app
+
+[font]
+family = "Menlo"
+fallbacks = []              # for example ["Symbols Nerd Font Mono"]
+size = 13.0
+line_height = 1.0
+
+[terminal]
+shell = []                  # empty is your login shell. Example: ["/opt/homebrew/bin/fish", "-l"]
+scrollback = 10000          # lines
+option_as_meta = false      # true makes Option send Escape, but then Option+Q cannot type @
+copy_on_select = false
+
+[colors]
+background = "#16181d"
+foreground = "#d7dae0"
+cursor = "#e8b04b"
+selection = "#3a4256"
+accent = "#e8b04b"
+ansi = [
+  "#2a2e37", "#e06c75", "#8cc265", "#d9a84e", "#5fa8f5", "#c678dd", "#4fb8c4", "#c3c8d1",
+  "#666d7c", "#f0848c", "#a5d982", "#efc26b", "#82bdfa", "#d794ea", "#6fd0db", "#f2f4f8",
+]
+
+# Shortcuts inside the window. Each one is a string or a list. "" turns it off.
+# Modifiers: cmd, ctrl, alt (Option), shift.
+[keys]
+new_tab = "cmd+t"
+close_pane = "cmd+w"        # closes the tab with its last pane
+next_tab = ["ctrl+tab", "cmd+shift+right"]
+previous_tab = ["ctrl+shift+tab", "cmd+shift+left"]
+move_tab_right = "cmd+ctrl+shift+right"
+move_tab_left = "cmd+ctrl+shift+left"
+tab_1 = "cmd+1"
+tab_2 = "cmd+2"
+tab_3 = "cmd+3"
+tab_4 = "cmd+4"
+tab_5 = "cmd+5"
+tab_6 = "cmd+6"
+tab_7 = "cmd+7"
+tab_8 = "cmd+8"
+last_tab = "cmd+9"
+
+split_right = "cmd+d"
+split_down = "cmd+shift+d"
+focus_left = "cmd+alt+left"
+focus_right = "cmd+alt+right"
+focus_up = "cmd+alt+up"
+focus_down = "cmd+alt+down"
+resize_left = "cmd+ctrl+left"
+resize_right = "cmd+ctrl+right"
+resize_up = "cmd+ctrl+up"
+resize_down = "cmd+ctrl+down"
+zoom_pane = "cmd+shift+enter"   # shows only the active pane, press again to go back
+
+copy = "cmd+c"
+paste = "cmd+v"
+select_all = "cmd+a"
+clear = "cmd+k"
+scroll_page_up = "shift+pageup"
+scroll_page_down = "shift+pagedown"
+scroll_to_top = "cmd+home"
+scroll_to_bottom = "cmd+end"
+
+increase_font = ["cmd+=", "cmd++", "cmd+*"]
+decrease_font = "cmd+-"
+reset_font = "cmd+0"
+toggle_full_height = "cmd+enter"
+open_config = "cmd+,"
+hide = ""
+quit = "cmd+q"

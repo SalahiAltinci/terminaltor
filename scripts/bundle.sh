@@ -1,0 +1,25 @@
+#!/bin/bash
+# Builds dist/Terminaltor.app. With --install it also copies the app to /Applications.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cargo build --release --locked
+target=$(cargo metadata --format-version 1 --no-deps --locked |
+    /usr/bin/plutil -extract target_directory raw -o - -)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+app=dist/Terminaltor.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$target/release/terminaltor" "$app/Contents/MacOS/"
+cp assets/AppIcon.icns "$app/Contents/Resources/"
+sed "s/__VERSION__/$version/" assets/Info.plist > "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+echo "Built $app ($version)"
+
+if [[ "${1:-}" == "--install" ]]; then
+    rm -rf /Applications/Terminaltor.app
+    cp -R "$app" /Applications/
+    echo "Installed /Applications/Terminaltor.app"
+    echo "If Terminaltor is running, quit it (cmd+q) and open it again."
+fi
