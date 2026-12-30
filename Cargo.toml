@@ -19,7 +19,7 @@ gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 libc = "0.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSColor", "NSEvent", "NSGraphicsContext", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSColor", "NSEvent", "NSFont", "NSFontManager", "NSGraphicsContext", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSDate", "NSGeometry", "NSString"] }
 raw-window-handle = "0.6.2"
 regex = "1.13"

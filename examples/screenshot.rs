@@ -7,8 +7,8 @@
 use std::{fs, path::PathBuf, thread, time::Duration};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, VisualTestAppContext,
-    WindowHandle, point, px, size,
+    AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent,
+    VisualTestAppContext, WindowHandle, point, px, size,
 };
 use terminaltor::{
     config::{self, Config},
@@ -69,6 +69,17 @@ impl Driver {
             modifiers: Modifiers::none(),
             click_count,
             first_mouse: false,
+        };
+        self.cx.simulate_event(window, event);
+        self.wait(100);
+    }
+
+    fn scroll(&mut self, distance: f32) {
+        let window = self.any();
+        let event = ScrollEvent {
+            position: point(px(600.0), px(300.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(distance))),
+            ..ScrollEvent::default()
         };
         self.cx.simulate_event(window, event);
         self.wait(100);
@@ -169,6 +180,7 @@ fn main() {
 
     names_and_shortcuts(&mut driver);
     search(&mut driver);
+    appearance(&mut driver);
 
     // Closing a busy pane asks first, the second press closes it.
     driver.press("cmd-w");
@@ -278,4 +290,36 @@ fn search(driver: &mut Driver) {
     assert!(driver.shell_has_keyboard(), "after a search");
     driver.press("cmd-w");
     driver.press("cmd-1");
+}
+
+fn appearance(driver: &mut Driver) {
+    driver.press("cmd-,");
+    driver.click(400.0, 27.0, 1);
+    driver.save("11-appearance");
+    // A theme writes all colors, and the text size goes up by one.
+    driver.click(435.0, 111.0, 1);
+    driver.click(899.0, 283.0, 1);
+    assert_eq!(driver.setting("background"), "background = \"#fafafa\"");
+    assert_eq!(driver.setting("size"), "size = 14.0");
+
+    // The first color, at the end of the page.
+    driver.scroll(-2000.0);
+    driver.save("12-colors");
+    const BACKGROUND: f32 = 365.0;
+    driver.click(870.0, BACKGROUND, 1);
+    driver.type_text("nonsense");
+    driver.press("enter");
+    driver.save("13-wrong-color");
+    assert_eq!(driver.setting("background"), "background = \"#fafafa\"");
+    driver.press("cmd-a");
+    driver.type_text("FFF8E7");
+    driver.press("enter");
+    assert_eq!(driver.setting("background"), "background = \"#fff8e7\"");
+    // Escape leaves the field first and the screen after that.
+    driver.click(870.0, BACKGROUND, 1);
+    driver.type_text("#000000");
+    driver.press("escape");
+    assert_eq!(driver.setting("background"), "background = \"#fff8e7\"");
+    driver.press("escape");
+    driver.save("14-light");
 }

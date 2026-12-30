@@ -375,7 +375,8 @@ impl Workspace {
         let events = cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
             ScreenEvent::Recording(true) => this.pause_hotkeys(),
             ScreenEvent::Recording(false) => this.resume_hotkeys(cx),
-            ScreenEvent::Save(changes) => this.save_shortcuts(changes, cx),
+            ScreenEvent::Save(changes) => this.save_settings(changes, cx),
+            ScreenEvent::ReturnKeyboard => this.focus_active(window, cx),
             ScreenEvent::OpenFile => this.open_config(cx),
             ScreenEvent::Close => this.close_settings(window, cx),
         });
@@ -393,7 +394,7 @@ impl Workspace {
         }
     }
 
-    fn save_shortcuts(&mut self, changes: &[config::Change], cx: &mut Context<Self>) {
+    fn save_settings(&mut self, changes: &[config::Change], cx: &mut Context<Self>) {
         match config::save(&self.config_path, changes) {
             Ok(()) => {
                 self.config_time = None;

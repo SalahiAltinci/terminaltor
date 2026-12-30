@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use toml_edit::{DocumentMut, Item, TableLike, Value};
+use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
 
 use crate::{hotkey, keymap};
 
@@ -215,11 +215,57 @@ fn write_default(path: &Path) -> io::Result<()> {
     fs::write(path, DEFAULT_CONFIG)
 }
 
-/// New shortcuts for `hotkey` or for one of the commands in `[keys]`.
-#[derive(Clone, Debug, PartialEq)]
+/// A new value for one setting in the config file.
+#[derive(Clone, Debug)]
 pub struct Change {
-    pub name: &'static str,
-    pub shortcuts: Vec<String>,
+    /// Name of the table, empty for the settings at the top.
+    table: &'static str,
+    name: &'static str,
+    value: Value,
+}
+
+impl Change {
+    pub fn new(table: &'static str, name: &'static str, value: impl Into<Value>) -> Self {
+        Self {
+            table,
+            name,
+            value: value.into(),
+        }
+    }
+
+    /// A number without the noise that `f32` has after the second digit.
+    pub fn number(table: &'static str, name: &'static str, value: f32) -> Self {
+        Self::new(table, name, (f64::from(value) * 100.0).round() / 100.0)
+    }
+
+    /// The name is `hotkey` or a command.
+    pub fn shortcuts(name: &'static str, shortcuts: &[String]) -> Self {
+        let table = if name == hotkey::NAME { "" } else { "keys" };
+        let value = match shortcuts {
+            [] => Value::from(""),
+            [one] => Value::from(one),
+            many => Value::from_iter(many),
+        };
+        Self::new(table, name, value)
+    }
+
+    pub fn colors(colors: &ColorConfig) -> Vec<Self> {
+        let mut ansi = Array::from_iter(&colors.ansi);
+        for (index, color) in ansi.iter_mut().enumerate() {
+            let before = if index % 8 == 0 { "\n  " } else { " " };
+            color.decor_mut().set_prefix(before);
+        }
+        ansi.set_trailing_comma(true);
+        ansi.set_trailing("\n");
+        vec![
+            Self::new("colors", "background", &colors.background),
+            Self::new("colors", "foreground", &colors.foreground),
+            Self::new("colors", "cursor", &colors.cursor),
+            Self::new("colors", "selection", &colors.selection),
+            Self::new("colors", "accent", &colors.accent),
+            Self::new("colors", "ansi", ansi),
+        ]
+    }
 }
 
 pub fn save(path: &Path, changes: &[Change]) -> Result<(), String> {
@@ -234,28 +280,24 @@ pub fn save(path: &Path, changes: &[Change]) -> Result<(), String> {
     fs::write(path, change(&text, changes)?).map_err(problem)
 }
 
-/// Changes shortcuts in the text of a config file. Everything else stays as it is,
+/// Changes settings in the text of a config file. Everything else stays as it is,
 /// comments included.
 fn change(text: &str, changes: &[Change]) -> Result<String, String> {
     let mut document: DocumentMut = text
         .parse()
-        .map_err(|_| "config.toml has a mistake. Correct it first, then change shortcuts here.")?;
-    for Change { name, shortcuts } in changes {
-        let table: &mut dyn TableLike = if *name == hotkey::NAME {
+        .map_err(|_| "config.toml has a mistake. Correct it first, then change settings here.")?;
+    for Change { table, name, value } in changes {
+        let settings: &mut dyn TableLike = if table.is_empty() {
             document.as_table_mut()
         } else {
             document
-                .entry("keys")
+                .entry(table)
                 .or_insert_with(toml_edit::table)
                 .as_table_like_mut()
-                .ok_or("keys in config.toml is not a table")?
+                .ok_or_else(|| format!("{table} in config.toml is not a table"))?
         };
-        let mut value = match shortcuts.as_slice() {
-            [] => Value::from(""),
-            [one] => Value::from(one),
-            many => Value::from_iter(many),
-        };
-        match table.get_mut(name) {
+        let mut value = value.clone();
+        match settings.get_mut(name) {
             Some(item) => {
                 if let Some(old) = item.as_value() {
                     // Spaces before and the comment after the value.
@@ -264,7 +306,7 @@ fn change(text: &str, changes: &[Change]) -> Result<String, String> {
                 *item = Item::Value(value);
             }
             None => {
-                table.insert(name, Item::Value(value));
+                settings.insert(name, Item::Value(value));
             }
         }
     }
@@ -448,8 +490,8 @@ mod tests {
         assert_eq!(parse_hex("#+f8000"), None);
     }
     fn changed(text: &str, name: &'static str, shortcuts: &[&str]) -> String {
-        let shortcuts = shortcuts.iter().map(|it| it.to_string()).collect();
-        change(text, &[Change { name, shortcuts }]).unwrap()
+        let shortcuts: Vec<String> = shortcuts.iter().map(|it| it.to_string()).collect();
+        change(text, &[Change::shortcuts(name, &shortcuts)]).unwrap()
     }
 
     #[test]
@@ -484,10 +526,19 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_not_changed() {
-        let quit = Change {
-            name: "quit",
-            shortcuts: Vec::new(),
-        };
+        let quit = Change::shortcuts("quit", &[]);
         assert!(change("size = = 3", &[quit]).is_err());
+    }
+    #[test]
+    fn changing_numbers_and_colors_keeps_the_layout_of_the_file() {
+        let height = Change::number("window", "height", 0.1 + 0.2);
+        let text = change(DEFAULT_CONFIG, &[height]).unwrap();
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace("height = 0.5  ", "height = 0.3  ")
+        );
+        // Writing the default colors over themselves changes nothing at all.
+        let colors = Change::colors(&ColorConfig::default());
+        assert_eq!(change(DEFAULT_CONFIG, &colors).unwrap(), DEFAULT_CONFIG);
     }
 }

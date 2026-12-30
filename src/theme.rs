@@ -18,6 +18,52 @@ pub struct Theme {
     ansi: [u32; 16],
 }
 
+/// The ready-made color sets: name, then background, foreground, cursor, selection and
+/// accent, then the 16 ANSI colors.
+#[rustfmt::skip]
+const PRESETS: &[(&str, [&str; 5], [&str; 16])] = &[
+    ("Light", ["#fafafa", "#383a42", "#b4741a", "#d5dbe8", "#b4741a"], [
+        "#383a42", "#c8322b", "#3f8f3a", "#a66a00", "#2f6fe0", "#a026a4", "#0b7c93", "#a0a1a7",
+        "#696c77", "#df4a43", "#50a14f", "#c18401", "#4078f2", "#b84fbb", "#0997b3", "#ffffff",
+    ]),
+    ("Solarized Dark", ["#002b36", "#93a1a1", "#93a1a1", "#0f4350", "#b58900"], [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+        "#586e75", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+    ]),
+    ("Solarized Light", ["#fdf6e3", "#586e75", "#586e75", "#e4dcc4", "#b58900"], [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#93a1a1",
+        "#586e75", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#002b36",
+    ]),
+    ("Dracula", ["#282a36", "#f8f8f2", "#f8f8f2", "#44475a", "#bd93f9"], [
+        "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+        "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
+    ]),
+    ("Nord", ["#2e3440", "#d8dee9", "#d8dee9", "#434c5e", "#88c0d0"], [
+        "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+        "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4",
+    ]),
+    ("Gruvbox Dark", ["#282828", "#ebdbb2", "#ebdbb2", "#504945", "#fabd2f"], [
+        "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+        "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+    ]),
+];
+
+pub fn presets() -> Vec<(&'static str, ColorConfig)> {
+    let mut presets = vec![("Terminaltor", ColorConfig::default())];
+    for (name, [background, foreground, cursor, selection, accent], ansi) in PRESETS {
+        let colors = ColorConfig {
+            background: background.to_string(),
+            foreground: foreground.to_string(),
+            cursor: cursor.to_string(),
+            selection: selection.to_string(),
+            accent: accent.to_string(),
+            ansi: ansi.map(String::from).to_vec(),
+        };
+        presets.push((name, colors));
+    }
+    presets
+}
+
 impl Theme {
     pub fn new(config: &ColorConfig) -> Self {
         let color = |text: &str| parse_hex(text).unwrap_or(0xff00ff);
@@ -169,6 +215,21 @@ mod tests {
             theme().cell_colors(fg, bg, Flags::INVERSE, &none),
             (0x16181d, Some(0xd7dae0))
         );
+    }
+
+    #[test]
+    fn presets_are_valid_colors() {
+        for (name, colors) in presets() {
+            let single = [
+                &colors.background,
+                &colors.foreground,
+                &colors.cursor,
+                &colors.selection,
+                &colors.accent,
+            ];
+            let mut all = single.into_iter().chain(&colors.ansi);
+            assert!(all.all(|color| parse_hex(color).is_some()), "{name}");
+        }
     }
 
     #[test]
