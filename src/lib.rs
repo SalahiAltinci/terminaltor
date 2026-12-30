@@ -1,6 +1,7 @@
 //! Terminaltor, a drop-down terminal for macOS.
 
 pub mod config;
+pub mod fonts;
 pub mod grid;
 pub mod hotkey;
 mod image_protocol;
@@ -11,6 +12,7 @@ pub mod panel;
 pub mod panes;
 mod reader;
 pub mod search;
+pub mod session;
 pub mod settings;
 pub mod settings_screen;
 pub mod terminal;
@@ -28,7 +30,11 @@ use gpui::{
 };
 
 use crate::{
-    config::Config, hotkey::Hotkeys, panel::Panel, settings::Settings, workspace::Workspace,
+    config::Config,
+    hotkey::Hotkeys,
+    panel::Panel,
+    settings::Settings,
+    workspace::{Paths, Workspace},
 };
 
 /// Runs the app until it quits.
@@ -53,9 +59,13 @@ pub fn run() {
 fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
     // No Dock icon, no menu bar: the app lives behind its shortcut.
     cx.set_activation_policy(ActivationPolicy::Accessory);
+    fonts::add_from_terminal();
 
-    let config_path = config::path();
-    let loaded = config::load(&config_path);
+    let paths = Paths {
+        config: config::path(),
+        session: session::path(),
+    };
+    let loaded = config::load(&paths.config);
     cx.set_global(Settings::new(Config::default()));
 
     let (hotkeys, mut presses) = Hotkeys::new();
@@ -75,9 +85,9 @@ fn start(main_window: Rc<OnceCell<WindowHandle<Workspace>>>, cx: &mut App) {
     };
     let opening = cx.open_window(options, |window, cx| {
         cx.new(|cx| {
-            let mut workspace =
-                Workspace::new(config_path, Some(hotkeys), Panel::of(window), window, cx);
+            let mut workspace = Workspace::new(paths, Some(hotkeys), Panel::of(window), window, cx);
             workspace.apply_config(loaded, cx);
+            workspace.restore_tabs(window, cx);
             workspace.show(window, cx);
             workspace
         })

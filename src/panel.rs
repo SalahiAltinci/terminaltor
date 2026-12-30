@@ -7,9 +7,8 @@
 use gpui::Window;
 use objc2::{MainThreadMarker, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSFontManager,
-    NSFontTraitMask, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -137,26 +136,6 @@ pub fn character_at(code: u16) -> Option<String> {
             && !('\u{f700}'..='\u{f8ff}').contains(&character)
     };
     (!text.is_empty() && text.chars().all(visible)).then_some(text)
-}
-
-/// Names of the installed font families whose characters all have the same width.
-pub fn fixed_width_fonts() -> Vec<String> {
-    let Some(main_thread) = MainThreadMarker::new() else {
-        return Vec::new();
-    };
-    let manager = NSFontManager::sharedFontManager(main_thread);
-    let names = manager.availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
-    let mut families: Vec<String> = names
-        .iter()
-        .flatten()
-        .filter_map(|name| NSFont::fontWithName_size(&name, 12.0)?.familyName())
-        .map(|family| family.to_string())
-        // macOS hides its own fonts behind a dot.
-        .filter(|family| !family.starts_with('.'))
-        .collect();
-    families.sort();
-    families.dedup();
-    families
 }
 
 fn app() -> Option<Retained<NSApplication>> {

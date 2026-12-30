@@ -84,6 +84,8 @@ pub struct TerminalConfig {
     /// need Option to type characters such as `@`, `#` and `{`.
     pub option_as_meta: bool,
     pub copy_on_select: bool,
+    /// Opens the tabs of the last time when the app starts.
+    pub restore_tabs: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -141,6 +143,7 @@ impl Default for TerminalConfig {
             scrollback: 10_000,
             option_as_meta: false,
             copy_on_select: false,
+            restore_tabs: true,
         }
     }
 }

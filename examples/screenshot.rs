@@ -5,7 +5,12 @@
 //!
 //! It needs no Screen Recording permission, because the window renders into memory.
 
-use std::{fs, path::PathBuf, thread, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
 use gpui::{
     AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent,
@@ -13,8 +18,9 @@ use gpui::{
 };
 use terminaltor::{
     config::{self, Config},
+    fonts,
     settings::Settings,
-    workspace::Workspace,
+    workspace::{Paths, Workspace},
 };
 
 struct Driver {
@@ -137,13 +143,17 @@ fn main() {
     if folder == "readme" {
         readme(&mut start(PathBuf::from("target/readme")));
     } else {
-        check_everything(start(folder.into()));
+        let folder = PathBuf::from(folder);
+        check_everything(start(folder.clone()));
+        restart(start(folder.join("restart")));
+        println!("all checks passed");
     }
 }
 
 fn start(folder: PathBuf) -> Driver {
     fs::create_dir_all(&folder).expect("the folder can be created");
 
+    fonts::add_from_terminal();
     let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
     let config_path = folder.join("config.toml");
     let shell = r#"shell = ["/bin/zsh", "-f", "-i"]"#;
@@ -152,22 +162,34 @@ fn start(folder: PathBuf) -> Driver {
         .replace("animation_ms = 140", "animation_ms = 0")
         .replace("opacity = 0.96", "opacity = 1.0");
     fs::write(&config_path, &text).expect("the folder is writable");
+    // The tabs of an earlier run.
+    let _ = fs::remove_file(folder.join("session.toml"));
 
     cx.set_global(Settings::new(Config::default()));
-    let window = cx
-        .open_offscreen_window(size(px(1200.0), px(560.0)), |window, cx| {
-            cx.new(|cx| {
-                let mut workspace = Workspace::new(config_path.clone(), None, None, window, cx);
-                workspace.apply_config(config::parse(&text), cx);
-                workspace.show(window, cx);
-                workspace
-            })
-        })
-        .expect("a window opens");
+    let window = open(&mut cx, &folder);
     let mut driver = Driver { cx, window, folder };
     driver.wait(600);
     driver.check(1, 1);
     driver
+}
+
+/// What the app does when it starts.
+fn open(cx: &mut VisualTestAppContext, folder: &Path) -> WindowHandle<Workspace> {
+    let paths = Paths {
+        config: folder.join("config.toml"),
+        session: folder.join("session.toml"),
+    };
+    let loaded = config::load(&paths.config);
+    cx.open_offscreen_window(size(px(1200.0), px(560.0)), |window, cx| {
+        cx.new(|cx| {
+            let mut workspace = Workspace::new(paths, None, None, window, cx);
+            workspace.apply_config(loaded, cx);
+            workspace.restore_tabs(window, cx);
+            workspace.show(window, cx);
+            workspace
+        })
+    })
+    .expect("a window opens")
 }
 
 /// Takes the pictures for the README and puts them into `assets`.
@@ -267,7 +289,71 @@ fn check_everything(mut driver: Driver) {
     driver.press("ctrl-d");
     driver.wait(500);
     driver.check(0, 0);
-    println!("all checks passed");
+}
+
+/// Tabs come back with their names, splits and folders.
+fn restart(mut driver: Driver) {
+    // The folder of the shell in the focused pane.
+    let folder = |driver: &mut Driver| {
+        let file = fs::canonicalize(&driver.folder)
+            .expect("the folder exists")
+            .join("place");
+        driver.enter(&format!("pwd > '{}'", file.display()));
+        fs::read_to_string(file).expect("the shell wrote it")
+    };
+    let gone = driver.folder.join("gone");
+    fs::create_dir_all(&gone).expect("the folder is writable");
+    let gone = fs::canonicalize(gone).expect("the folder exists");
+
+    driver.enter("cd /usr/share");
+    driver.press("cmd-d");
+    driver.enter("cd /usr/lib");
+    driver.press("cmd-shift-d");
+    driver.enter(&format!("cd '{}'", gone.display()));
+    driver.press("cmd-alt-up");
+    driver.press("cmd-ctrl-left");
+    driver.press("cmd-t");
+    driver.enter("cd /private/tmp");
+    driver.press("cmd-shift-r");
+    driver.type_text("sunucu ğ");
+    driver.press("enter");
+    driver.press("cmd-1");
+    driver.wait(1000);
+    driver.save("19-before-restart");
+    let titles = driver.titles();
+    assert_eq!(titles, ["lib", "sunucu ğ"]);
+
+    let window = driver.any();
+    let closed = driver
+        .cx
+        .update_window(window, |_, window, _| window.remove_window());
+    closed.expect("the window is open");
+    fs::remove_dir(&gone).expect("the folder is empty");
+    driver.window = open(&mut driver.cx, &driver.folder);
+    driver.wait(1000);
+    driver.check(2, 4);
+    assert_eq!(driver.titles(), titles);
+    driver.save("20-after-restart");
+    assert_eq!(folder(&mut driver), "/usr/lib\n");
+    driver.press("cmd-alt-left");
+    assert_eq!(folder(&mut driver), "/usr/share\n");
+    // A folder that is gone.
+    driver.press("cmd-alt-right");
+    driver.press("cmd-alt-down");
+    let home = std::env::var("HOME").expect("a home folder");
+    assert_eq!(folder(&mut driver), format!("{home}\n"));
+    driver.press("cmd-2");
+    driver.wait(500);
+    assert_eq!(folder(&mut driver), "/private/tmp\n");
+
+    // Closed tabs stay closed.
+    driver.press("cmd-w");
+    for _ in 0..3 {
+        driver.press("cmd-w");
+    }
+    driver.check(0, 0);
+    let saved = fs::read_to_string(driver.folder.join("session.toml")).expect("a session file");
+    assert!(!saved.contains("directory"), "{saved}");
 }
 
 /// Starts and ends on the first of two tabs.
@@ -364,9 +450,16 @@ fn appearance(driver: &mut Driver) {
     driver.save("11-appearance");
     // A theme writes all colors, and the text size goes up by one.
     driver.click(435.0, 111.0, 1);
-    driver.click(899.0, 283.0, 1);
+    driver.click(899.0, 320.0, 1);
     assert_eq!(driver.setting("background"), "background = \"#fafafa\"");
     assert_eq!(driver.setting("size"), "size = 14.0");
+    // The font of Apple's Terminal, which macOS does not list.
+    driver.click(356.0, 286.0, 1);
+    let family = driver.setting("family");
+    assert!(
+        family.starts_with("family = \"SF Mono Terminal\""),
+        "{family}"
+    );
 
     // The first color, at the end of the page.
     driver.scroll(-2000.0);
@@ -397,6 +490,15 @@ fn appearance(driver: &mut Driver) {
     driver.click(894.0, 97.0, 1);
     assert!(!closes(driver));
     driver.press("escape");
+
+    // All styles of the new font, and the symbols that only it has.
+    let demo = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/demo.sh");
+    driver.press("cmd-d");
+    driver.enter(&format!("{PROMPT} && sh '{demo}'"));
+    driver.enter("print '\\e[1;3mbold italic\\e[0m  \\ue0a0 main \\ue0b0 \\ue0b2'");
+    driver.save("18-font");
+    driver.enter("exit");
+    driver.press("cmd-1");
 }
 
 /// Shows a picture with both protocols.

@@ -2,6 +2,8 @@
 //!
 //! All geometry is in fractions of the tab area, so it does not depend on pixels.
 
+use serde::{Deserialize, Serialize};
+
 pub type PaneId = u64;
 
 /// Share of a split that each side keeps at least.
@@ -15,7 +17,8 @@ pub enum Direction {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Axis {
     /// Side by side.
     Horizontal,
@@ -90,6 +93,20 @@ pub enum Tree {
 }
 
 impl Tree {
+    /// Two layouts next to each other. The ratio may come from a file.
+    pub fn join(axis: Axis, ratio: f32, first: Tree, second: Tree) -> Tree {
+        Tree::Split {
+            axis,
+            ratio: if ratio.is_finite() {
+                clamp_ratio(ratio)
+            } else {
+                0.5
+            },
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
     pub fn panes(&self) -> Vec<(PaneId, Rect)> {
         let mut result = Vec::new();
         self.collect(Rect::FULL, &mut result);

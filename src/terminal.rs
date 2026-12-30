@@ -155,7 +155,7 @@ impl Terminal {
         (group > 0).then_some(group)
     }
 
-    /// The folder new tabs and splits start in.
+    /// The folder of the shell, or of the program that runs in it.
     pub fn directory(&self) -> Option<PathBuf> {
         process_directory(self.foreground_process()?)
     }

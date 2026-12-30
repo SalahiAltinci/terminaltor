@@ -22,6 +22,7 @@ use crate::{
     panel::{self, Panel, Placement},
     panes::{Axis, Direction, Divider, PaneId, Tree},
     search::Go,
+    session::{self, Layout, SavedTab, Session},
     settings::Settings,
     settings_screen::{ScreenEvent, SettingsScreen},
     text_field::{FieldEvent, TextField},
@@ -68,6 +69,12 @@ struct Pane {
     _events: Subscription,
 }
 
+/// The files the window reads and writes.
+pub struct Paths {
+    pub config: PathBuf,
+    pub session: PathBuf,
+}
+
 /// What a second press within [`CONFIRM_TIME`] closes.
 #[derive(Clone, Copy, PartialEq)]
 enum Closing {
@@ -100,6 +107,9 @@ pub struct Workspace {
     confirm: Option<(Closing, Instant)>,
     config_path: PathBuf,
     config_time: Option<SystemTime>,
+    session_path: PathBuf,
+    /// What is in the session file.
+    saved: Session,
 
     /// Path of the divider being dragged.
     dragging: Option<Vec<bool>>,
@@ -111,7 +121,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(
-        config_path: PathBuf,
+        paths: Paths,
         hotkeys: Option<Hotkeys>,
         panel: Option<Panel>,
         window: &mut Window,
@@ -155,8 +165,10 @@ impl Workspace {
             full_height: false,
             notice: None,
             confirm: None,
-            config_time: config::modified(&config_path),
-            config_path,
+            config_time: config::modified(&paths.config),
+            config_path: paths.config,
+            session_path: paths.session,
+            saved: Session::default(),
             dragging: None,
             pane_area: Rc::default(),
             _activation: activation,
@@ -165,7 +177,8 @@ impl Workspace {
         }
     }
 
-    /// Twice a second while the window is open: follow the config file and the tab names.
+    /// Twice a second while the window is open: follow the config file and the tab names,
+    /// and save the tabs in case the app does not end with `quit`.
     fn tick(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
@@ -176,6 +189,7 @@ impl Workspace {
                     if this.visible {
                         this.reload_config_if_changed(cx);
                         this.refresh_labels(cx);
+                        this.save_tabs(cx);
                     }
                 });
                 if updated.is_err() {
@@ -238,6 +252,7 @@ impl Workspace {
             screen.update(cx, |screen, cx| screen.stop(cx));
         }
         self.resume_hotkeys(cx);
+        self.save_tabs(cx);
         cx.notify();
     }
 
@@ -429,6 +444,114 @@ impl Workspace {
             .detach();
     }
 
+    // The tabs of the last time
+
+    /// Opens the saved tabs. Each shell starts when its pane is on screen for the first time.
+    pub fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !Settings::get(cx).config.terminal.restore_tabs {
+            return;
+        }
+        let session = session::load(&self.session_path);
+        for saved in &session.tabs {
+            let tree = self.restore_layout(&saved.layout, window, cx);
+            let panes = tree.panes();
+            let tab = Tab {
+                id: self.new_id(),
+                active: panes.get(saved.active).unwrap_or(&panes[0]).0,
+                zoomed: saved.zoomed && matches!(tree, Tree::Split { .. }),
+                tree,
+                attention: false,
+                label: SharedString::default(),
+                name: saved.name.clone().map(SharedString::from),
+            };
+            self.tabs.push(tab);
+        }
+        self.active = session.active.min(self.tabs.len().saturating_sub(1));
+        self.saved = session;
+        self.refresh_labels(cx);
+        cx.notify();
+    }
+
+    fn restore_layout(
+        &mut self,
+        layout: &Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tree {
+        match layout {
+            Layout::Pane { directory } => {
+                // The folder may be gone by now.
+                let directory = directory.clone().filter(|directory| directory.is_dir());
+                Tree::Pane(self.new_pane(directory, window, cx))
+            }
+            Layout::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let first = self.restore_layout(first, window, cx);
+                let second = self.restore_layout(second, window, cx);
+                Tree::join(*axis, *ratio, first, second)
+            }
+        }
+    }
+
+    fn layout(&self, tree: &Tree, cx: &mut Context<Self>) -> Layout {
+        match tree {
+            Tree::Pane(id) => {
+                let pane = self.panes.get(id);
+                let directory =
+                    pane.and_then(|pane| pane.view.update(cx, |view, _| view.directory()));
+                Layout::Pane {
+                    // The file can only hold text.
+                    directory: directory.filter(|directory| directory.to_str().is_some()),
+                }
+            }
+            Tree::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Layout::Split {
+                axis: *axis,
+                ratio: *ratio,
+                first: Box::new(self.layout(first, cx)),
+                second: Box::new(self.layout(second, cx)),
+            },
+        }
+    }
+
+    fn save_tabs(&mut self, cx: &mut Context<Self>) {
+        if !Settings::get(cx).config.terminal.restore_tabs {
+            return;
+        }
+        let tabs = self.tabs.iter().map(|tab| SavedTab {
+            name: tab.name.as_ref().map(SharedString::to_string),
+            active: tab
+                .tree
+                .panes()
+                .iter()
+                .position(|(id, _)| *id == tab.active)
+                .unwrap_or(0),
+            zoomed: tab.zoomed,
+            layout: self.layout(&tab.tree, cx),
+        });
+        let session = Session {
+            tabs: tabs.collect(),
+            active: self.active,
+        };
+        if session != self.saved {
+            if let Err(error) = session::save(&self.session_path, &session) {
+                let path = self.session_path.display();
+                self.notice = Some(format!("could not save the tabs in {path}: {error}").into());
+                cx.notify();
+            }
+            // After a problem, the next change tries again.
+            self.saved = session;
+        }
+    }
+
     // Tabs and panes
 
     fn new_id(&mut self) -> u64 {
@@ -471,8 +594,8 @@ impl Workspace {
         self.panes.get(&tab.active).map(|pane| &pane.view)
     }
 
-    fn active_directory(&self, cx: &Context<Self>) -> Option<PathBuf> {
-        self.active_view()?.read(cx).directory()
+    fn active_directory(&self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        self.active_view()?.update(cx, |view, _| view.directory())
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -723,6 +846,8 @@ impl Workspace {
     fn quit(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<PaneId> = self.panes.keys().copied().collect();
         if self.confirmed(Closing::App, &panes, cx) {
+            self.finish_renaming(cx);
+            self.save_tabs(cx);
             cx.quit();
         }
     }

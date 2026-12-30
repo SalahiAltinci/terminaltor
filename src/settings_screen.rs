@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::{
     config::Change,
+    fonts,
     settings::Settings,
     theme::{hsla, mix},
 };
@@ -57,7 +58,7 @@ impl SettingsScreen {
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.stop(cx);
         if page == Page::Appearance && self.fonts.is_empty() {
-            self.fonts = appearance::fonts();
+            self.fonts = fonts::fixed_width();
         }
         self.page = page;
     }

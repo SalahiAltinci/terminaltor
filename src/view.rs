@@ -44,7 +44,7 @@ pub enum PaneEvent {
 
 enum State {
     /// Waits for the first layout, so the shell starts with the right size.
-    Waiting(Option<PathBuf>),
+    Waiting,
     Running(Terminal),
     Failed(String),
 }
@@ -67,6 +67,9 @@ pub struct TerminalView {
     state: State,
     focus: FocusHandle,
     title: Option<String>,
+    /// The last known folder. macOS does not tell where a program of another user is,
+    /// such as `sudo` or the `login` that starts the shell.
+    directory: Option<PathBuf>,
     geometry: Geometry,
     /// Text an input method or dead key is still composing.
     composing: Option<String>,
@@ -112,9 +115,10 @@ impl TerminalView {
         .detach();
         Self {
             id,
-            state: State::Waiting(directory),
+            state: State::Waiting,
             focus: cx.focus_handle(),
             title: None,
+            directory,
             geometry: Geometry {
                 origin: Point::default(),
                 cell: CellSize {
@@ -143,12 +147,12 @@ impl TerminalView {
         }
     }
 
-    pub fn directory(&self) -> Option<PathBuf> {
-        match &self.state {
-            State::Waiting(directory) => directory.clone(),
-            State::Running(terminal) => terminal.directory(),
-            State::Failed(_) => None,
+    /// The folder new tabs and splits start in.
+    pub fn directory(&mut self) -> Option<PathBuf> {
+        if let Some(directory) = self.terminal().and_then(Terminal::directory) {
+            self.directory = Some(directory);
         }
+        self.directory.clone()
     }
 
     pub fn running_program(&self) -> Option<String> {
@@ -176,7 +180,8 @@ impl TerminalView {
         }
     }
 
-    fn start(&mut self, directory: Option<PathBuf>, size: GridSize, cx: &mut Context<Self>) {
+    fn start(&mut self, size: GridSize, cx: &mut Context<Self>) {
+        let directory = self.directory.clone();
         let mut config = Settings::get(cx).config.terminal.clone();
         let mut result = Terminal::spawn(&config, directory.clone(), size, self.id);
         if let Err(error) = &result
@@ -670,10 +675,7 @@ impl TerminalView {
             cell_height: (f32::from(cell.height) * scale).round() as u16,
         };
         match &mut self.state {
-            State::Waiting(directory) => {
-                let directory = directory.take();
-                self.start(directory, grid_size, cx);
-            }
+            State::Waiting => self.start(grid_size, cx),
             State::Running(terminal) => terminal.resize(grid_size),
             State::Failed(_) => {}
         }

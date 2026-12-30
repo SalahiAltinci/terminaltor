@@ -16,6 +16,7 @@
 
 - Opens on the screen with the mouse pointer, also above full-screen apps, and gives the keyboard back to the app you came from.
 - Tabs and split panes, which start in the folder you are in. Double-click a tab to give it a name.
+- After a restart, your tabs come back with their names, splits and folders. The programs that ran in them do not.
 - A settings screen for shortcuts, color themes, fonts and the window. To change a shortcut, click it and press the new keys.
 - Search in everything a pane has shown, with Cmd+F.
 - Pictures in the terminal, for programs that use the graphics protocol of kitty or the inline images of iTerm2.
@@ -79,7 +80,9 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 
 Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page.
 
-Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file.
+The Appearance page lists the fonts on your Mac whose characters all have the same width. *SF Mono Terminal* is the font of Apple's Terminal, and it has the Powerline symbols that many shell prompts use. Older versions of macOS only have *SF Mono*, without these symbols.
+
+Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file. The tabs are in `~/.local/state/terminaltor/session.toml`. To always start with one new tab, turn off *Open the tabs from last time when it starts* on the Window page.
 
 ## Not there yet
 
@@ -103,10 +106,11 @@ cargo run --example screenshot -- readme               # takes the pictures abov
 | `terminal.rs`, `reader.rs` | The shell, its pseudo terminal and the thread that reads from it |
 | `images.rs`, `image_protocol.rs` | Pictures: finding them in the output, keeping them and placing them on the grid |
 | `search.rs` | Search in the scrollback |
+| `session.rs` | The tabs, saved for the next start |
 | `input.rs` | Keys, paste and mouse events as terminal bytes |
 | `settings_screen.rs`, `text_field.rs` | The settings screen, and the field for names, colors and searching |
 | `panel.rs`, `hotkey.rs` | The native window and the system-wide shortcut |
-| `panes.rs`, `keymap.rs`, `config.rs`, `theme.rs` | Split layout, shortcuts, settings, colors |
+| `panes.rs`, `keymap.rs`, `config.rs`, `theme.rs`, `fonts.rs` | Split layout, shortcuts, settings, colors, fonts |
 
 ## License
 

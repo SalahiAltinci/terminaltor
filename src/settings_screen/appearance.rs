@@ -5,7 +5,6 @@ use gpui::{Entity, Subscription};
 use super::*;
 use crate::{
     config::{ColorConfig, Config, parse_hex},
-    panel,
     text_field::{FieldEvent, TextField},
     theme,
 };
@@ -14,10 +13,6 @@ pub(super) struct Editing {
     name: &'static str,
     field: Entity<TextField>,
     _events: Subscription,
-}
-
-pub(super) fn fonts() -> Vec<String> {
-    panel::fixed_width_fonts()
 }
 
 /// The next multiple of `step` above or below, so 0.96 goes to 0.95 and not to 0.91.
@@ -111,6 +106,12 @@ const SWITCHES: &[Switch] = &[
         name: "copy_on_select",
         label: "Copy text as soon as you select it",
         value: |config| config.terminal.copy_on_select,
+    },
+    Switch {
+        table: "terminal",
+        name: "restore_tabs",
+        label: "Open the tabs from last time when it starts",
+        value: |config| config.terminal.restore_tabs,
     },
 ];
 
