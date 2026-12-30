@@ -91,6 +91,8 @@ struct Switch {
     table: &'static str,
     name: &'static str,
     label: &'static str,
+    /// Small text below the label.
+    note: Option<&'static str>,
     value: fn(&Config) -> bool,
 }
 
@@ -99,30 +101,37 @@ const SWITCHES: &[Switch] = &[
         table: "window",
         name: "hide_on_focus_loss",
         label: "Close when it loses the focus",
+        note: None,
         value: |config| config.window.hide_on_focus_loss,
     },
     Switch {
         table: "window",
         name: "animation",
         label: "Slide in and out",
+        note: None,
         value: |config| config.window.animation,
     },
     Switch {
         table: "terminal",
         name: "copy_on_select",
         label: "Copy text as soon as you select it",
+        note: None,
         value: |config| config.terminal.copy_on_select,
     },
     Switch {
         table: "terminal",
         name: "restore_tabs",
         label: "Open the tabs from last time when it starts",
+        note: None,
         value: |config| config.terminal.restore_tabs,
     },
     Switch {
         table: "terminal",
         name: "resume_agents",
         label: "Continue conversations with AI agents in these tabs",
+        note: Some(
+            "Claude Code, Codex, Gemini CLI and OpenCode. Each one starts when you open its tab.",
+        ),
         value: |config| config.terminal.resume_agents,
     },
 ];
@@ -317,7 +326,20 @@ impl SettingsScreen {
                 }),
             )
             .into_any_element();
-        self.row(name, switch.label, None, vec![button], cx)
+        let quiet = {
+            let theme = &Settings::get(cx).theme;
+            hsla(mix(theme.foreground, theme.background, 0.45))
+        };
+        div()
+            .child(self.row(name, switch.label, None, vec![button], cx))
+            .children(switch.note.map(|note| {
+                div()
+                    .px(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(quiet)
+                    .child(note)
+            }))
+            .into_any_element()
     }
 
     fn render_color(&self, color: &'static SingleColor, cx: &mut Context<Self>) -> AnyElement {

@@ -107,7 +107,7 @@ Everything is saved in `~/.config/terminaltor/config.toml`, together with a few 
 
 ### Conversations with AI agents
 
-If an AI agent is open when Terminaltor quits, its tab shows the command to continue the conversation the next time. To have Terminaltor do that for you, turn on *Continue conversations with AI agents in these tabs* on the Window page. An agent then starts when you open its tab.
+If an AI agent is open when Terminaltor quits, its tab shows the command to continue the conversation the next time. To have Terminaltor do that for you, turn on *Continue conversations with AI agents in these tabs* on the Window page. Only the tab you see starts its agent right away. The others say, for example, *Claude Code (paused)*, and start when you open them. This is on purpose: a single agent can take several hundred MB of memory, and you may not need all of them.
 
 - Claude Code opens the same conversation again. Codex, Gemini CLI and OpenCode open the last one in that folder.
 - Options such as `--model` are not kept.

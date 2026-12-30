@@ -60,10 +60,16 @@ impl Conversation {
         BY_FOLDER.iter().find(|(agent, ..)| *agent == self.agent)
     }
 
+    pub fn name(&self) -> Option<&'static str> {
+        if self.agent == "claude" {
+            return Some("Claude Code");
+        }
+        self.by_folder().map(|(_, name, _)| *name)
+    }
+
     /// What the terminal shows above the prompt when it does not open the conversation.
     pub fn hint(&self) -> Option<String> {
-        let command = self.command()?;
-        let name = self.by_folder().map_or("Claude Code", |(_, name, _)| name);
+        let (name, command) = (self.name()?, self.command()?);
         Some(format!(
             "{name} was open here. To continue: \x1b[1m{command}\x1b[0m\r\n\
              \x1b[2mTerminaltor can do this for you. Turn it on in the settings, on the \

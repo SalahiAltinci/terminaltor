@@ -887,7 +887,7 @@ impl Workspace {
     fn refresh_labels(&mut self, cx: &mut Context<Self>) {
         for tab in &mut self.tabs {
             if let Some(pane) = self.panes.get(&tab.active) {
-                let label = pane.view.update(cx, |view, _| view.label());
+                let label = pane.view.update(cx, |view, cx| view.label(cx));
                 if tab.label != label {
                     tab.label = label.into();
                     cx.notify();

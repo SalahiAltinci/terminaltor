@@ -181,7 +181,14 @@ impl TerminalView {
     }
 
     /// Text for the tab: the running program's title, or the folder of a waiting shell.
-    pub fn label(&mut self) -> String {
+    pub fn label(&mut self, cx: &App) -> String {
+        // All agents at once would take a lot of memory, so each one starts with its pane.
+        if matches!(self.state, State::Waiting)
+            && Settings::get(cx).config.terminal.resume_agents
+            && let Some(name) = self.conversation.as_ref().and_then(Conversation::name)
+        {
+            return format!("{name} (paused)");
+        }
         if let Some(program) = self.running_program() {
             return self.title.clone().unwrap_or(program);
         }

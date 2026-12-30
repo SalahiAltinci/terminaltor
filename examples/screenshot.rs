@@ -365,6 +365,7 @@ fn restart(mut driver: Driver, agents: &Path) {
     driver.enter("cd /private/tmp && opencode");
     driver.press("cmd-d");
     driver.enter("opencode");
+    driver.press("cmd-alt-left");
     driver.press("cmd-1");
     driver.wait(1000);
     driver.save("19-before-restart");
@@ -386,7 +387,7 @@ fn restart(mut driver: Driver, agents: &Path) {
     };
     fs::remove_dir(&gone).expect("the folder is empty");
     reopen(&mut driver);
-    assert_eq!(driver.titles()[..2], titles[..2]);
+    assert_eq!(driver.titles(), ["lib", "sunucu ğ", "tmp"]);
     driver.save("20-after-restart");
     assert_eq!(folder(&mut driver), "/usr/lib\n");
     driver.press("cmd-alt-left");
@@ -414,6 +415,8 @@ fn restart(mut driver: Driver, agents: &Path) {
     fs::write(&config, text).expect("the folder is writable");
     driver.press("cmd-1");
     reopen(&mut driver);
+    assert_eq!(driver.titles()[1..], ["sunucu ğ", "OpenCode (paused)"]);
+    driver.save("23-paused");
     assert_eq!(started(), "");
     assert!(session(&driver).contains(CONVERSATION));
     driver.press("cmd-2");
