@@ -12,7 +12,7 @@
 > [!NOTE]
 > If you like Terminaltor, please give it a star. Homebrew only takes apps into its official catalog once enough people know them, and it looks at the stars to tell.
 
-![Three panes and two tabs](assets/screenshot.png)
+![Three panes, one of them with a picture, and three named tabs](assets/screenshot.png)
 
 - Opens on the screen with the mouse pointer, also above full-screen apps, and gives the keyboard back to the app you came from.
 - Tabs and split panes, which start in the folder you are in. Double-click a tab to give it a name.
@@ -22,6 +22,17 @@
 - Option keeps typing characters such as `@`, `#` and `{`, so it works with non-US keyboards. Dead keys and input methods work too.
 - Asks before it closes a pane where a program is still running.
 - Marks a tab when a bell rings in it, for example when a long task is done.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/search.png" alt="Search results in a pane"><br>Search with Cmd+F</td>
+    <td width="50%"><img src="assets/appearance.png" alt="Color themes, fonts and colors"><br>Themes, fonts and colors</td>
+  </tr>
+  <tr>
+    <td><img src="assets/shortcuts.png" alt="The list of shortcuts"><br>Every shortcut can be changed</td>
+    <td><img src="assets/window.png" alt="Settings of the window"><br>How the window behaves, its size and opacity</td>
+  </tr>
+</table>
 
 Written in Rust with [GPUI](https://gpui.rs), the interface library of the Zed editor, and Alacritty's terminal emulation.
 
@@ -68,8 +79,6 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 
 Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page.
 
-![Color themes and fonts on the settings screen](assets/settings.png)
-
 Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file.
 
 ## Not there yet
@@ -82,7 +91,8 @@ Everything is saved in `~/.config/terminaltor/config.toml`, together with a few 
 ```sh
 cargo test
 cargo clippy --all-targets
-cargo run --example screenshot -- target/screenshots   # drives the interface off screen and saves pictures
+cargo run --example screenshot -- target/screenshots   # drives the interface off screen and checks it
+cargo run --example screenshot -- readme               # takes the pictures above again
 ```
 
 | File | Content |

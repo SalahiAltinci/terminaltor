@@ -1,6 +1,7 @@
 //! Drives the real interface off screen and saves pictures of it:
 //!
-//!     cargo run --example screenshot -- <folder>
+//!     cargo run --example screenshot -- <folder>   # also checks how it behaves
+//!     cargo run --example screenshot -- readme     # takes the pictures for the README
 //!
 //! It needs no Screen Recording permission, because the window renders into memory.
 
@@ -127,12 +128,20 @@ impl Driver {
     }
 }
 
+const PROMPT: &str = "PS1='%F{4}%1~%f %F{3}❯%f ' && clear";
+
 fn main() {
-    let folder = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .unwrap_or_else(|| "target/screenshots".into()),
-    );
+    let folder = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "target/screenshots".into());
+    if folder == "readme" {
+        readme(&mut start(PathBuf::from("target/readme")));
+    } else {
+        check_everything(start(folder.into()));
+    }
+}
+
+fn start(folder: PathBuf) -> Driver {
     fs::create_dir_all(&folder).expect("the folder can be created");
 
     let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
@@ -158,23 +167,77 @@ fn main() {
     let mut driver = Driver { cx, window, folder };
     driver.wait(600);
     driver.check(1, 1);
+    driver
+}
 
-    let prompt = "PS1='%F{4}%1~%f %F{3}❯%f ' && clear";
+/// Takes the pictures for the README and puts them into `assets`.
+fn readme(driver: &mut Driver) {
+    let project = env!("CARGO_MANIFEST_DIR");
+    let show = "show() { printf '\\e]1337;File=inline=1;%s:%s\\a\\n' \"$2\" \"$(base64 -i $1)\"; }";
+    let name = |driver: &mut Driver, name: &str| {
+        driver.press("cmd-shift-r");
+        driver.type_text(name);
+        driver.press("enter");
+    };
+    let keep = |driver: &mut Driver, name: &str| {
+        driver.save(name);
+        let from = driver.folder.join(format!("{name}.png"));
+        fs::copy(from, format!("{project}/assets/{name}.png")).expect("assets is writable");
+    };
+
+    driver.enter(&format!("cd '{project}' && export LESS=R && {PROMPT}"));
+    driver.press("cmd-d");
+    driver.enter(PROMPT);
+    driver.enter("git log --oneline --color -12 | cat");
+    driver.press("cmd-shift-d");
+    driver.enter(PROMPT);
+    driver.enter("git diff --color v0.2.0 v0.3.0 src/lib.rs | tail -12");
+    driver.press("cmd-alt-left");
+    driver.enter(&format!("{show}; clear"));
+    driver.enter("show assets/logo.png height=9");
+    driver.enter("sh examples/demo.sh");
+    name(driver, "project");
+    for tab in ["server", "notes"] {
+        driver.press("cmd-t");
+        name(driver, tab);
+    }
+    driver.press("cmd-1");
+    keep(driver, "screenshot");
+
+    driver.press("cmd-2");
+    driver.enter(&format!("{PROMPT}; cat assets/default_config.toml"));
+    driver.press("cmd-f");
+    driver.type_text("tab");
+    for _ in 0..12 {
+        driver.press("enter");
+    }
+    keep(driver, "search");
+    driver.press("escape");
+
+    driver.press("cmd-,");
+    keep(driver, "shortcuts");
+    driver.click(420.0, 27.0, 1);
+    keep(driver, "appearance");
+    driver.click(515.0, 27.0, 1);
+    keep(driver, "window");
+}
+
+fn check_everything(mut driver: Driver) {
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
-    driver.enter(&format!("cd '{examples}' && {prompt}"));
+    driver.enter(&format!("cd '{examples}' && {PROMPT}"));
     driver.enter("sh demo.sh");
     driver.save("1-single");
 
     // Splits start in the folder of the pane they come from.
     driver.press("cmd-d");
     driver.check(1, 2);
-    driver.enter(&format!("cd .. && {prompt} && ls && ls src"));
+    driver.enter(&format!("cd .. && {PROMPT} && ls && ls src"));
     driver.press("cmd-shift-d");
     driver.check(1, 3);
-    driver.enter(&format!("{prompt} && less assets/default_config.toml"));
+    driver.enter(&format!("{PROMPT} && less assets/default_config.toml"));
     driver.press("cmd-t");
     driver.check(2, 4);
-    driver.enter(prompt);
+    driver.enter(PROMPT);
     driver.press("ctrl-shift-tab");
     driver.save("2-splits");
 
