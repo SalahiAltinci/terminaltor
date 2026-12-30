@@ -46,6 +46,11 @@ const PRESETS: &[(&str, [&str; 5], [&str; 16])] = &[
         "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
         "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
     ]),
+    // The profile "Clear Dark", the default of Apple's Terminal in macOS 27.
+    ("macOS Terminal", ["#212734", "#e6e6e6", "#e6e6e6", "#334e5e", "#67b5ed"], [
+        "#35424c", "#b45648", "#6caa71", "#c4ac62", "#6d96b4", "#bd7bcd", "#7ccbcd", "#dee5eb",
+        "#465c6d", "#df6c5a", "#79be7e", "#e5c872", "#67b5ed", "#d389e5", "#84dde0", "#e5eff5",
+    ]),
 ];
 
 pub fn presets() -> Vec<(&'static str, ColorConfig)> {

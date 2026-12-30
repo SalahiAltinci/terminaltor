@@ -1,15 +1,8 @@
 //! One shell: its pseudo terminal, the emulator state and the process behind it.
 
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    env,
-    ffi::{CStr, OsStr, c_int, c_void},
-    fs::File,
-    io, mem,
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
-    path::PathBuf,
-    sync::Arc,
+    borrow::Cow, collections::HashMap, env, ffi::c_int, fs::File, io, os::fd::AsRawFd,
+    path::PathBuf, sync::Arc,
 };
 
 use alacritty_terminal::{
@@ -17,14 +10,17 @@ use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     grid::Dimensions,
     sync::FairMutex,
-    term::Config as TermConfig,
+    term::{Config as TermConfig, TermMode},
     tty,
+    vte::ansi::Processor,
 };
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use crate::{
+    agents::Conversation,
     config::{self, TerminalConfig},
     images::Images,
+    process,
     reader::{self, Message, Sender},
 };
 
@@ -86,11 +82,13 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// `intro` appears above everything that the shell writes.
     pub fn spawn(
         config: &TerminalConfig,
         directory: Option<PathBuf>,
         size: GridSize,
         id: u64,
+        intro: &str,
     ) -> io::Result<(Self, UnboundedReceiver<Event>)> {
         let options = tty::Options {
             shell: config
@@ -107,7 +105,10 @@ impl Terminal {
 
         let (events, receiver) = unbounded();
         let listener = Listener(events);
-        let term = Term::new(term_config(config), &size, listener.clone());
+        let mut term = Term::new(term_config(config), &size, listener.clone());
+        // Before the shell can write anything.
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, intro.as_bytes());
         let term = Arc::new(FairMutex::new(term));
         let images = Images::default();
         let sender = reader::spawn(term.clone(), listener, pty, size.into(), images.clone())?;
@@ -157,15 +158,29 @@ impl Terminal {
 
     /// The folder of the shell, or of the program that runs in it.
     pub fn directory(&self) -> Option<PathBuf> {
-        process_directory(self.foreground_process()?)
+        process::directory(self.foreground_process()?)
     }
 
     /// Name of the program that runs in the shell, `None` while the shell waits.
     pub fn running_program(&self) -> Option<String> {
         let process = self.foreground_process()?;
-        let (parent, name) = process_info(process)?;
-        let is_shell = process == self.child || self.through_login && parent == self.child;
-        (!is_shell).then_some(name)
+        let info = process::info(process)?;
+        let is_shell = process == self.child || self.through_login && info.parent == self.child;
+        (!is_shell).then_some(info.name)
+    }
+
+    /// The conversation with an AI agent that is open in the shell.
+    pub fn conversation(&self) -> Option<Conversation> {
+        self.running_program()?;
+        Conversation::of(self.foreground_process()?)
+    }
+
+    /// True once the shell shows its prompt. While it still starts, something else could
+    /// read what is typed, such as a question in `.zshrc`.
+    pub fn is_at_prompt(&self) -> bool {
+        // Line editors turn this mode on for as long as they wait for a command.
+        self.running_program().is_none()
+            && self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
     }
 }
 
@@ -220,34 +235,6 @@ pub unsafe fn clean_environment() {
     }
 }
 
-/// Asks the kernel about a process. `None` when it is gone or belongs to someone else.
-fn process_query<T>(process: c_int, flavor: c_int) -> Option<T> {
-    // SAFETY: both structures used with this function are plain C data, for which all
-    // zeros is a valid value.
-    let mut info: T = unsafe { mem::zeroed() };
-    let size = mem::size_of::<T>() as c_int;
-    // SAFETY: the buffer is `size` bytes long and writable.
-    let written =
-        unsafe { libc::proc_pidinfo(process, flavor, 0, (&raw mut info).cast::<c_void>(), size) };
-    (written == size).then_some(info)
-}
-
-/// Parent process and name.
-fn process_info(process: c_int) -> Option<(c_int, String)> {
-    let info: libc::proc_bsdinfo = process_query(process, libc::PROC_PIDTBSDINFO)?;
-    // SAFETY: the kernel ends both names with a zero byte within the array.
-    let name = unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) };
-    Some((info.pbi_ppid as c_int, name.to_string_lossy().into_owned()))
-}
-
-fn process_directory(process: c_int) -> Option<PathBuf> {
-    let info: libc::proc_vnodepathinfo = process_query(process, libc::PROC_PIDVNODEPATHINFO)?;
-    // SAFETY: `vip_path` is a zero-terminated path of at most MAXPATHLEN bytes.
-    let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
-    let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
-    path.is_absolute().then_some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -268,7 +255,7 @@ mod tests {
             shell: vec!["/bin/sh".into(), "-c".into(), script.into()],
             ..TerminalConfig::default()
         };
-        Terminal::spawn(&config, Some("/usr".into()), SIZE, 1)
+        Terminal::spawn(&config, Some("/usr".into()), SIZE, 1, "")
             .unwrap()
             .0
     }
@@ -304,6 +291,17 @@ mod tests {
     }
 
     #[test]
+    fn shows_the_intro_first() {
+        let config = TerminalConfig {
+            shell: vec!["/bin/echo".into(), "ready".into()],
+            ..TerminalConfig::default()
+        };
+        let intro = "\x1b[1mhello\x1b[0m\r\n";
+        let (terminal, _events) = Terminal::spawn(&config, None, SIZE, 1, intro).unwrap();
+        wait_for(|| screen(&terminal).starts_with("hello\nready").then_some(()));
+    }
+
+    #[test]
     fn sends_input_and_resizes() {
         let mut terminal = shell("read line; echo \"got $line\"; stty size; sleep 5");
         terminal.resize(GridSize {
@@ -329,7 +327,7 @@ mod tests {
             shell: shell.iter().map(|part| part.to_string()).collect(),
             ..TerminalConfig::default()
         };
-        let (terminal, _events) = Terminal::spawn(&config, None, SIZE, 1).unwrap();
+        let (terminal, _events) = Terminal::spawn(&config, None, SIZE, 1, "").unwrap();
         terminal.write(b"echo rea''dy\r".as_slice());
         wait_for(|| screen(&terminal).contains("ready").then_some(()));
         wait_for(|| terminal.running_program().is_none().then_some(()));
@@ -352,12 +350,12 @@ mod tests {
             shell: shell.iter().map(|part| part.to_string()).collect(),
             ..TerminalConfig::default()
         };
-        let (terminal, _events) = Terminal::spawn(&config, None, SIZE, 1).unwrap();
+        let (terminal, _events) = Terminal::spawn(&config, None, SIZE, 1, "").unwrap();
         terminal.write(b"sleep 300\r".as_slice());
         wait_for(|| (terminal.running_program()? == "sleep").then_some(()));
         let program = terminal.foreground_process().unwrap();
         drop(terminal);
-        wait_for(|| process_info(program).is_none().then_some(()));
+        wait_for(|| process::info(program).is_none().then_some(()));
     }
 
     #[test]
@@ -378,7 +376,7 @@ mod tests {
                 .to_vec(),
             ..TerminalConfig::default()
         };
-        let (_terminal, mut events) = Terminal::spawn(&config, None, SIZE, 1).unwrap();
+        let (_terminal, mut events) = Terminal::spawn(&config, None, SIZE, 1, "").unwrap();
         // All waiting events at once: such a program causes many.
         wait_for(|| {
             std::iter::from_fn(|| events.try_recv().ok())
@@ -400,6 +398,6 @@ mod tests {
             shell: vec!["/no/such/shell".into()],
             ..TerminalConfig::default()
         };
-        assert!(Terminal::spawn(&config, None, SIZE, 1).is_err());
+        assert!(Terminal::spawn(&config, None, SIZE, 1, "").is_err());
     }
 }

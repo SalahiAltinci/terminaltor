@@ -17,7 +17,8 @@ hotkey = "ctrl+f12"
 height = 0.5                # share of the screen, 0.1 to 1.0
 width = 1.0                 # share of the screen, 0.2 to 1.0
 opacity = 0.96              # background only, 0.2 to 1.0
-animation_ms = 140          # 0 turns the slide off
+animation = false           # true slides the window in and out
+animation_ms = 140          # how long the slide takes
 hide_on_focus_loss = true   # hide when you click another app
 
 [font]
@@ -32,6 +33,7 @@ scrollback = 10000          # lines
 option_as_meta = false      # true makes Option send Escape, but then Option+Q cannot type @
 copy_on_select = false
 restore_tabs = true         # after a restart, tabs come back with their names, splits and folders
+resume_agents = false       # true continues Claude Code, Codex, Gemini CLI and OpenCode in these tabs
 
 [colors]
 background = "#16181d"

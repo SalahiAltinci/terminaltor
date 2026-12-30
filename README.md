@@ -15,8 +15,10 @@
 ![Three panes, one of them with a picture, and three named tabs](assets/screenshot.png)
 
 - Opens on the screen with the mouse pointer, also above full-screen apps, and gives the keyboard back to the app you came from.
+- Needs no permissions in System Settings > Privacy & Security, not even for its system-wide shortcut. macOS only asks if a program that you run in it wants something, for example to open your Documents folder.
 - Tabs and split panes, which start in the folder you are in. Double-click a tab to give it a name.
-- After a restart, your tabs come back with their names, splits and folders. The programs that ran in them do not.
+- After a restart, your tabs come back with their names, splits and folders. The programs that ran in them do not, except for AI agents if you want that.
+- [Continues your conversations](#conversations-with-ai-agents) with Claude Code, Codex, Gemini CLI and OpenCode after a restart. Off by default.
 - A settings screen for shortcuts, color themes, fonts and the window. To change a shortcut, click it and press the new keys.
 - Search in everything a pane has shown, with Cmd+F.
 - Pictures in the terminal, for programs that use the graphics protocol of kitty or the inline images of iTerm2.
@@ -97,11 +99,19 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 
 ## Settings
 
-Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page.
+Cmd+, opens the settings, with one page each for the shortcuts, the appearance and the window. If the terminal should stay open while you click in other apps, turn off *Close when it loses the focus* on the Window page. The terminal appears at once. If you like an animation, turn on *Slide in and out* there.
 
-The Appearance page lists the fonts on your Mac whose characters all have the same width. *SF Mono Terminal* is the font of Apple's Terminal, and it has the Powerline symbols that many shell prompts use. Older versions of macOS only have *SF Mono*, without these symbols.
+The Appearance page lists the fonts on your Mac whose characters all have the same width. *SF Mono Terminal* is the font of Apple's Terminal, and it has the Powerline symbols that many shell prompts use. Older versions of macOS only have *SF Mono*, without these symbols. The theme *macOS Terminal* has the colors of Apple's Terminal in macOS 27.
 
 Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file. The tabs are in `~/.local/state/terminaltor/session.toml`. To always start with one new tab, turn off *Open the tabs from last time when it starts* on the Window page.
+
+### Conversations with AI agents
+
+If an AI agent is open when Terminaltor quits, its tab shows the command to continue the conversation the next time. To have Terminaltor do that for you, turn on *Continue conversations with AI agents in these tabs* on the Window page. An agent then starts when you open its tab.
+
+- Claude Code opens the same conversation again. Codex, Gemini CLI and OpenCode open the last one in that folder.
+- Options such as `--model` are not kept.
+- The shell has to be zsh, fish, or bash 5.1 or later.
 
 ## Not there yet
 
@@ -126,6 +136,7 @@ cargo run --example screenshot -- readme               # takes the pictures abov
 | `images.rs`, `image_protocol.rs` | Pictures: finding them in the output, keeping them and placing them on the grid |
 | `search.rs` | Search in the scrollback |
 | `session.rs` | The tabs, saved for the next start |
+| `agents.rs`, `process.rs` | Conversations with AI agents, and what macOS tells about a process |
 | `input.rs` | Keys, paste and mouse events as terminal bytes |
 | `settings_screen.rs`, `text_field.rs` | The settings screen, and the field for names, colors and searching |
 | `panel.rs`, `hotkey.rs` | The native window and the system-wide shortcut |

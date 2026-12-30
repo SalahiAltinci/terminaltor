@@ -102,6 +102,12 @@ const SWITCHES: &[Switch] = &[
         value: |config| config.window.hide_on_focus_loss,
     },
     Switch {
+        table: "window",
+        name: "animation",
+        label: "Slide in and out",
+        value: |config| config.window.animation,
+    },
+    Switch {
         table: "terminal",
         name: "copy_on_select",
         label: "Copy text as soon as you select it",
@@ -112,6 +118,12 @@ const SWITCHES: &[Switch] = &[
         name: "restore_tabs",
         label: "Open the tabs from last time when it starts",
         value: |config| config.terminal.restore_tabs,
+    },
+    Switch {
+        table: "terminal",
+        name: "resume_agents",
+        label: "Continue conversations with AI agents in these tabs",
+        value: |config| config.terminal.resume_agents,
     },
 ];
 

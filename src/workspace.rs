@@ -2,7 +2,7 @@
 
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant, SystemTime},
@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::{
+    agents::Conversation,
     config,
     hotkey::Hotkeys,
     keymap::{self, Command, Run},
@@ -279,11 +280,11 @@ impl Workspace {
         let now = Instant::now();
         let elapsed = now - self.last_frame.unwrap_or(now);
         self.last_frame = Some(now);
-        let duration = Settings::get(cx).config.window.animation_ms;
-        let step = if duration == 0 {
-            1.0
+        let config = &Settings::get(cx).config.window;
+        let step = if config.animation && config.animation_ms > 0 {
+            elapsed.as_secs_f32() * 1000.0 / config.animation_ms as f32
         } else {
-            elapsed.as_secs_f32() * 1000.0 / duration as f32
+            1.0
         };
         self.progress = if self.visible {
             (self.progress + step).min(1.0)
@@ -452,8 +453,9 @@ impl Workspace {
             return;
         }
         let session = session::load(&self.session_path);
+        let mut open = HashSet::new();
         for saved in &session.tabs {
-            let tree = self.restore_layout(&saved.layout, window, cx);
+            let tree = self.restore_layout(&saved.layout, &mut open, window, cx);
             let panes = tree.panes();
             let tab = Tab {
                 id: self.new_id(),
@@ -475,14 +477,25 @@ impl Workspace {
     fn restore_layout(
         &mut self,
         layout: &Layout,
+        open: &mut HashSet<(PathBuf, Conversation)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Tree {
         match layout {
-            Layout::Pane { directory } => {
+            Layout::Pane {
+                directory,
+                conversation,
+            } => {
                 // The folder may be gone by now.
                 let directory = directory.clone().filter(|directory| directory.is_dir());
-                Tree::Pane(self.new_pane(directory, window, cx))
+                // Conversations belong to a folder. Two agents in the same one would get
+                // into each other's way.
+                let conversation = conversation.clone().filter(|conversation| {
+                    directory
+                        .clone()
+                        .is_some_and(|directory| open.insert((directory, conversation.clone())))
+                });
+                Tree::Pane(self.new_pane(directory, conversation, window, cx))
             }
             Layout::Split {
                 axis,
@@ -490,8 +503,8 @@ impl Workspace {
                 first,
                 second,
             } => {
-                let first = self.restore_layout(first, window, cx);
-                let second = self.restore_layout(second, window, cx);
+                let first = self.restore_layout(first, open, window, cx);
+                let second = self.restore_layout(second, open, window, cx);
                 Tree::join(*axis, *ratio, first, second)
             }
         }
@@ -500,12 +513,14 @@ impl Workspace {
     fn layout(&self, tree: &Tree, cx: &mut Context<Self>) -> Layout {
         match tree {
             Tree::Pane(id) => {
-                let pane = self.panes.get(id);
-                let directory =
-                    pane.and_then(|pane| pane.view.update(cx, |view, _| view.directory()));
+                let (directory, conversation) = self.panes.get(id).map_or((None, None), |pane| {
+                    pane.view
+                        .update(cx, |view, _| (view.directory(), view.conversation()))
+                });
                 Layout::Pane {
                     // The file can only hold text.
                     directory: directory.filter(|directory| directory.to_str().is_some()),
+                    conversation,
                 }
             }
             Tree::Split {
@@ -562,11 +577,12 @@ impl Workspace {
     fn new_pane(
         &mut self,
         directory: Option<PathBuf>,
+        conversation: Option<Conversation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
         let id = self.new_id();
-        let view = cx.new(|cx| TerminalView::new(id, directory, cx));
+        let view = cx.new(|cx| TerminalView::new(id, directory, conversation, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -610,7 +626,7 @@ impl Workspace {
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.active_directory(cx);
-        let pane = self.new_pane(directory, window, cx);
+        let pane = self.new_pane(directory, None, window, cx);
         let tab = Tab {
             id: self.new_id(),
             tree: Tree::Pane(pane),
@@ -708,7 +724,7 @@ impl Workspace {
         if self.tabs.is_empty() {
             return;
         }
-        let new = self.new_pane(directory, window, cx);
+        let new = self.new_pane(directory, None, window, cx);
         let tab = &mut self.tabs[self.active];
         tab.tree.split(tab.active, axis, new);
         tab.active = new;

@@ -22,6 +22,7 @@ use gpui::{
 };
 
 use crate::{
+    agents::Conversation,
     config,
     grid::{self, Cursor, Frame, Run, Style},
     images,
@@ -35,6 +36,9 @@ use crate::{
 
 const PADDING_X: Pixels = px(8.0);
 const PADDING_Y: Pixels = px(6.0);
+/// How often and how many times to look whether a shell is ready, or an agent has started.
+const RESUME_INTERVAL: Duration = Duration::from_millis(200);
+const RESUME_ATTEMPTS: usize = 150;
 
 pub enum PaneEvent {
     /// The shell has ended.
@@ -71,6 +75,8 @@ pub struct TerminalView {
     /// The last known folder. macOS does not tell where a program of another user is,
     /// such as `sudo` or the `login` that starts the shell.
     directory: Option<PathBuf>,
+    /// The conversation from last time, until its agent runs again or the user types.
+    conversation: Option<Conversation>,
     geometry: Geometry,
     /// Text an input method or dead key is still composing.
     composing: Option<String>,
@@ -80,6 +86,7 @@ pub struct TerminalView {
     reported_focus: bool,
     search: Option<SearchBar>,
     _events: Option<Task<()>>,
+    _resuming: Option<Task<()>>,
 }
 
 impl EventEmitter<PaneEvent> for TerminalView {}
@@ -104,7 +111,12 @@ struct Painted {
 }
 
 impl TerminalView {
-    pub fn new(id: u64, directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: u64,
+        directory: Option<PathBuf>,
+        conversation: Option<Conversation>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.on_release(|this, cx| {
             for image in this
                 .terminal()
@@ -120,6 +132,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             title: None,
             directory,
+            conversation,
             geometry: Geometry {
                 origin: Point::default(),
                 cell: CellSize {
@@ -134,6 +147,7 @@ impl TerminalView {
             reported_focus: false,
             search: None,
             _events: None,
+            _resuming: None,
         }
     }
 
@@ -154,6 +168,12 @@ impl TerminalView {
             self.directory = Some(directory);
         }
         self.directory.clone()
+    }
+
+    /// The conversation with an AI agent that the next start should open again.
+    pub fn conversation(&self) -> Option<Conversation> {
+        let waiting = self.conversation.clone();
+        waiting.or_else(|| self.terminal()?.conversation())
     }
 
     pub fn running_program(&self) -> Option<String> {
@@ -184,7 +204,12 @@ impl TerminalView {
     fn start(&mut self, size: GridSize, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
         let mut config = Settings::get(cx).config.terminal.clone();
-        let mut result = Terminal::spawn(&config, directory.clone(), size, self.id);
+        let hint = self.conversation.as_ref().and_then(Conversation::hint);
+        if hint.is_none() {
+            self.conversation = None;
+        }
+        let intro = hint.filter(|_| !config.resume_agents).unwrap_or_default();
+        let mut result = Terminal::spawn(&config, directory.clone(), size, self.id, &intro);
         if let Err(error) = &result
             && !config.shell.is_empty()
         {
@@ -192,15 +217,46 @@ impl TerminalView {
                 "terminal.shell: {error}. Using your login shell."
             )));
             config.shell.clear();
-            result = Terminal::spawn(&config, directory, size, self.id);
+            result = Terminal::spawn(&config, directory, size, self.id, &intro);
         }
         match result {
             Ok((terminal, events)) => {
                 self.state = State::Running(terminal);
                 self._events = Some(Self::listen(events, cx));
+                if config.resume_agents {
+                    self._resuming = self.resume(cx);
+                }
             }
             Err(error) => self.state = State::Failed(format!("Could not start a shell: {error}")),
         }
+    }
+
+    /// Opens the conversation from last time, unless the user types something first.
+    fn resume(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let mut command = Some(self.conversation.as_ref()?.command()? + "\r");
+        Some(cx.spawn(async move |this, cx| {
+            for _ in 0..RESUME_ATTEMPTS {
+                cx.background_executor().timer(RESUME_INTERVAL).await;
+                let runs = this.update(cx, |this, _| {
+                    let Some(terminal) = this.terminal() else {
+                        return false;
+                    };
+                    if command.is_some() {
+                        if terminal.is_at_prompt()
+                            && let Some(command) = command.take()
+                        {
+                            terminal.write(command.into_bytes());
+                        }
+                        return false;
+                    }
+                    terminal.conversation().is_some()
+                });
+                if runs.unwrap_or(true) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.conversation = None);
+        }))
     }
 
     fn listen(mut events: UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
@@ -263,6 +319,8 @@ impl TerminalView {
             term.scroll_display(Scroll::Bottom);
             drop(term);
             terminal.write(bytes);
+            self.conversation = None;
+            self._resuming = None;
             cx.notify();
         }
     }

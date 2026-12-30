@@ -60,6 +60,8 @@ pub struct WindowConfig {
     pub width: f32,
     /// Background opacity, 0.2 to 1.0.
     pub opacity: f32,
+    /// Slides the window in and out.
+    pub animation: bool,
     pub animation_ms: u64,
     pub hide_on_focus_loss: bool,
 }
@@ -86,6 +88,9 @@ pub struct TerminalConfig {
     pub copy_on_select: bool,
     /// Opens the tabs of the last time when the app starts.
     pub restore_tabs: bool,
+    /// Continues the conversations with AI agents in these tabs. Otherwise the terminal
+    /// tells how to.
+    pub resume_agents: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -119,6 +124,7 @@ impl Default for WindowConfig {
             height: 0.5,
             width: 1.0,
             opacity: 0.96,
+            animation: false,
             animation_ms: 140,
             hide_on_focus_loss: true,
         }
@@ -144,6 +150,7 @@ impl Default for TerminalConfig {
             option_as_meta: false,
             copy_on_select: false,
             restore_tabs: true,
+            resume_agents: false,
         }
     }
 }

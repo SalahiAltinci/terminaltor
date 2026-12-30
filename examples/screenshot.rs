@@ -6,7 +6,8 @@
 //! It needs no Screen Recording permission, because the window renders into memory.
 
 use std::{
-    fs,
+    env, fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -137,17 +138,57 @@ impl Driver {
 const PROMPT: &str = "PS1='%F{4}%1~%f %F{3}❯%f ' && clear";
 
 fn main() {
-    let folder = std::env::args()
+    let folder = env::args()
         .nth(1)
         .unwrap_or_else(|| "target/screenshots".into());
     if folder == "readme" {
         readme(&mut start(PathBuf::from("target/readme")));
     } else {
         let folder = PathBuf::from(folder);
+        let agents = stand_in_agents(&folder);
         check_everything(start(folder.clone()));
-        restart(start(folder.join("restart")));
+        restart(start(folder.join("restart")), &agents);
         println!("all checks passed");
     }
+}
+
+/// The conversation that the stand-in for Claude Code opens.
+const CONVERSATION: &str = "3a32a027-bf35-4f7d-b4be-66004a7a3ce2";
+
+/// Puts programs with the names of AI agents into the search path, so the checks do not
+/// touch real conversations. Returns the file in which they note how they were started.
+fn stand_in_agents(folder: &Path) -> PathBuf {
+    fs::create_dir_all(folder).expect("the folder can be created");
+    let agents = fs::canonicalize(folder)
+        .expect("the folder exists")
+        .join("agents");
+    let _ = fs::remove_dir_all(&agents);
+    for name in ["bin", "sessions", "projects/x"] {
+        fs::create_dir_all(agents.join(name)).expect("the folder is writable");
+    }
+    let log = agents.join("log");
+    let note = format!("echo \"$(basename $0) $*\" >> '{}'", log.display());
+    // What Claude Code writes when it starts, and with the first message.
+    let claude = format!(
+        r#"cd "$CLAUDE_CONFIG_DIR"
+        touch projects/x/{CONVERSATION}.jsonl
+        echo '{{"sessionId":"{CONVERSATION}","kind":"interactive","startedAt":'$(date +%s)'000}}' > sessions/$$.json"#
+    );
+    for (name, script) in [("claude", claude.as_str()), ("opencode", ":")] {
+        let path = agents.join("bin").join(name);
+        // The kernel runs scripts as `sh <script>`, but OpenCode is a program of its own.
+        let wait = format!("exec -a {name} sleep 60");
+        let text = format!("#!/bin/bash\n{note}\n(\n{script}\n)\n{wait}\n");
+        fs::write(&path, text).expect("the folder is writable");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("it is ours");
+    }
+    let path = env::var("PATH").expect("a search path");
+    // SAFETY: nothing has started a thread yet.
+    unsafe {
+        env::set_var("PATH", format!("{}:{path}", agents.join("bin").display()));
+        env::set_var("CLAUDE_CONFIG_DIR", &agents);
+    }
+    log
 }
 
 fn start(folder: PathBuf) -> Driver {
@@ -159,7 +200,6 @@ fn start(folder: PathBuf) -> Driver {
     let shell = r#"shell = ["/bin/zsh", "-f", "-i"]"#;
     let text = config::DEFAULT_CONFIG
         .replace("shell = []", shell)
-        .replace("animation_ms = 140", "animation_ms = 0")
         .replace("opacity = 0.96", "opacity = 1.0");
     fs::write(&config_path, &text).expect("the folder is writable");
     // The tabs of an earlier run.
@@ -291,8 +331,10 @@ fn check_everything(mut driver: Driver) {
     driver.check(0, 0);
 }
 
-/// Tabs come back with their names, splits and folders.
-fn restart(mut driver: Driver) {
+/// Tabs come back with their names, splits, folders and conversations with AI agents.
+/// `agents` is the file in which these note how they were started.
+fn restart(mut driver: Driver, agents: &Path) {
+    let started = || fs::read_to_string(agents).unwrap_or_default();
     // The folder of the shell in the focused pane.
     let folder = |driver: &mut Driver| {
         let file = fs::canonicalize(&driver.folder)
@@ -317,22 +359,34 @@ fn restart(mut driver: Driver) {
     driver.press("cmd-shift-r");
     driver.type_text("sunucu ğ");
     driver.press("enter");
+    driver.enter("claude");
+    // Two agents without their own conversation in the same folder.
+    driver.press("cmd-t");
+    driver.enter("cd /private/tmp && opencode");
+    driver.press("cmd-d");
+    driver.enter("opencode");
     driver.press("cmd-1");
     driver.wait(1000);
     driver.save("19-before-restart");
     let titles = driver.titles();
-    assert_eq!(titles, ["lib", "sunucu ğ"]);
+    // The stand-in for OpenCode is `sleep` with another name.
+    assert_eq!(titles, ["lib", "sunucu ğ", "sleep"]);
+    assert_eq!(started(), "claude \nopencode \nopencode \n");
+    fs::remove_file(agents).expect("the agents have started");
 
-    let window = driver.any();
-    let closed = driver
-        .cx
-        .update_window(window, |_, window, _| window.remove_window());
-    closed.expect("the window is open");
+    let reopen = |driver: &mut Driver| {
+        let window = driver.any();
+        let closed = driver
+            .cx
+            .update_window(window, |_, window, _| window.remove_window());
+        closed.expect("the window is open");
+        driver.window = open(&mut driver.cx, &driver.folder);
+        driver.wait(1000);
+        driver.check(3, 6);
+    };
     fs::remove_dir(&gone).expect("the folder is empty");
-    driver.window = open(&mut driver.cx, &driver.folder);
-    driver.wait(1000);
-    driver.check(2, 4);
-    assert_eq!(driver.titles(), titles);
+    reopen(&mut driver);
+    assert_eq!(driver.titles()[..2], titles[..2]);
     driver.save("20-after-restart");
     assert_eq!(folder(&mut driver), "/usr/lib\n");
     driver.press("cmd-alt-left");
@@ -342,17 +396,50 @@ fn restart(mut driver: Driver) {
     driver.press("cmd-alt-down");
     let home = std::env::var("HOME").expect("a home folder");
     assert_eq!(folder(&mut driver), format!("{home}\n"));
+
+    // Without the setting there is only a hint.
+    let session = |driver: &Driver| {
+        fs::read_to_string(driver.folder.join("session.toml")).expect("a session file")
+    };
     driver.press("cmd-2");
-    driver.wait(500);
+    driver.wait(2000);
+    driver.save("21-hint");
+    assert_eq!(started(), "");
+    assert!(session(&driver).contains(CONVERSATION));
+
+    // With it, agents start when their tab is on screen.
+    let config = driver.folder.join("config.toml");
+    let text = fs::read_to_string(&config).expect("a config file");
+    let text = text.replace("resume_agents = false", "resume_agents = true");
+    fs::write(&config, text).expect("the folder is writable");
+    driver.press("cmd-1");
+    reopen(&mut driver);
+    assert_eq!(started(), "");
+    assert!(session(&driver).contains(CONVERSATION));
+    driver.press("cmd-2");
+    driver.wait(2000);
+    assert_eq!(started(), format!("claude --resume {CONVERSATION}\n"));
+    assert!(session(&driver).contains(CONVERSATION));
+    driver.save("22-conversation");
+    driver.press("ctrl-c");
+    driver.wait(1000);
+    assert!(!session(&driver).contains(CONVERSATION));
     assert_eq!(folder(&mut driver), "/private/tmp\n");
+    driver.press("cmd-3");
+    driver.wait(2000);
+    assert!(
+        started().ends_with("\nopencode --continue\n"),
+        "{}",
+        started()
+    );
+    assert_eq!(started().lines().count(), 2);
 
     // Closed tabs stay closed.
-    driver.press("cmd-w");
-    for _ in 0..3 {
+    for _ in 0..8 {
         driver.press("cmd-w");
     }
     driver.check(0, 0);
-    let saved = fs::read_to_string(driver.folder.join("session.toml")).expect("a session file");
+    let saved = session(&driver);
     assert!(!saved.contains("directory"), "{saved}");
 }
 

@@ -1,5 +1,6 @@
 //! Terminaltor, a drop-down terminal for macOS.
 
+mod agents;
 pub mod config;
 pub mod fonts;
 pub mod grid;
@@ -10,6 +11,7 @@ mod input;
 pub mod keymap;
 pub mod panel;
 pub mod panes;
+mod process;
 mod reader;
 pub mod search;
 pub mod session;

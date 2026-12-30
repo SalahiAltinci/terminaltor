@@ -1,5 +1,5 @@
-//! The open tabs, kept in a file for the next start: their names, splits and folders.
-//! The programs in them end with the app.
+//! The open tabs, kept in a file for the next start: their names, splits, folders and
+//! conversations with AI agents. Other programs in them end with the app.
 
 use std::{
     env,
@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{config, panes::Axis};
+use crate::{agents::Conversation, config, panes::Axis};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Session {
@@ -36,6 +36,8 @@ pub enum Layout {
     Pane {
         #[serde(skip_serializing_if = "Option::is_none")]
         directory: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        conversation: Option<Conversation>,
     },
     Split {
         axis: Axis,
@@ -86,6 +88,17 @@ mod tests {
     fn pane(directory: Option<&str>) -> Layout {
         Layout::Pane {
             directory: directory.map(PathBuf::from),
+            conversation: None,
+        }
+    }
+
+    fn agent(agent: &str, id: Option<&str>) -> Layout {
+        Layout::Pane {
+            directory: Some("/tmp/ğ".into()),
+            conversation: Some(Conversation {
+                agent: agent.into(),
+                id: id.map(String::from),
+            }),
         }
     }
 
@@ -115,8 +128,8 @@ mod tests {
                         second: Box::new(Layout::Split {
                             axis: Axis::Vertical,
                             ratio: 0.5,
-                            first: Box::new(pane(Some("/tmp/ğ"))),
-                            second: Box::new(pane(None)),
+                            first: Box::new(agent("claude", Some("3a32a027"))),
+                            second: Box::new(agent("codex", None)),
                         }),
                     },
                 },
