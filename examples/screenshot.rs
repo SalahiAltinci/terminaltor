@@ -290,6 +290,22 @@ fn check_everything(mut driver: Driver) {
     driver.enter("sh demo.sh");
     driver.save("1-single");
 
+    // The page shows SF Mono, whose italics have the same names as those of SF Mono Terminal.
+    let italics = |driver: &mut Driver| {
+        driver.wait(300);
+        let window = driver.any();
+        let image = driver.cx.capture_screenshot(window);
+        let image = image.expect("the window renders");
+        image::imageops::crop_imm(&image, 90, 44, 110, 32).to_image()
+    };
+    let before = italics(&mut driver);
+    driver.press("cmd-,");
+    driver.click(420.0, 27.0, 1);
+    driver.press("escape");
+    let after = italics(&mut driver);
+    driver.save("1-single-after-settings");
+    assert!(before == after, "the italics changed");
+
     // Splits start in the folder of the pane they come from.
     driver.press("cmd-d");
     driver.check(1, 2);

@@ -14,11 +14,11 @@ use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
-    IntoElement, KeyDownEvent, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent,
+    FontId, IntoElement, KeyDownEvent, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, ShapedGlyph, ShapedGlyphs,
-    ShapedLine, ShapedRun, StrikethroughStyle, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
-    size,
+    ShapedLine, ShapedRun, SharedString, StrikethroughStyle, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*,
+    px, size,
 };
 
 use crate::{
@@ -885,17 +885,39 @@ fn shape_run(
             color: Some(hsla(style.color)),
         }),
     };
-    let mut line = window.text_system().shape_line(
-        text.to_string().into(),
-        px(settings.font_size),
-        &[run],
-        None,
-    );
+    let text_system = window.text_system();
+    let shape = |text: SharedString, run: TextRun| {
+        text_system.shape_line(text, px(settings.font_size), &[run], None)
+    };
+    let mut line = shape(text.to_string().into(), run.clone());
+    let font = text_system.resolve_font(&run.font);
+    if line.runs.iter().any(|run| run.font_id != font) {
+        // Another font for symbols, or a mistake: GPUI knows the font of a shaped letter
+        // only by name. The italics of SF Mono and SF Mono Terminal share their names, so
+        // it takes the one it loaded last. A letter that every font has shows which.
+        let probe = shape("m".into(), TextRun { len: 1, ..run });
+        if let Some(namesake) = probe.runs.first().map(|run| run.font_id)
+            && namesake != font
+        {
+            *line = Arc::new(replace_font(&line, namesake, font));
+        }
+    }
     // Lone symbols keep their own shape, everything else sticks to the grid.
     if text.chars().nth(1).is_some() {
         *line = Arc::new(align_to_cells(&line, cell_width));
     }
     line
+}
+
+fn replace_font(line: &LineLayout, from: FontId, to: FontId) -> LineLayout {
+    let runs = line.runs.iter().map(|run| ShapedRun {
+        font_id: if run.font_id == from { to } else { run.font_id },
+        glyphs: ShapedGlyphs::from_vec(run.glyphs.iter().cloned().collect()),
+    });
+    LineLayout {
+        runs: runs.collect(),
+        ..*line
+    }
 }
 
 /// Puts each letter at the start of its cell. GPUI can do that as well, but it leaves
