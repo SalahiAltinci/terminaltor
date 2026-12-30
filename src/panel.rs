@@ -7,8 +7,8 @@
 use gpui::Window;
 use objc2::{MainThreadMarker, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -62,6 +62,11 @@ impl Panel {
     /// Shows the window on the screen with the mouse pointer and gives it the keyboard.
     pub fn show(&self, placement: Placement) {
         self.place(placement);
+        if let Some(app) = app()
+            && app.isHidden()
+        {
+            app.unhideWithoutActivation();
+        }
         self.window.makeKeyAndOrderFront(None);
     }
 
@@ -73,7 +78,18 @@ impl Panel {
     pub fn hide(&self) {
         // SAFETY: `orderOut:` takes an optional sender and returns nothing.
         let _: () = unsafe { msg_send![&*self.window, orderOut: None::<&NSWindow>] };
+        // Opening the app from Finder or Spotlight activates it. Then only hiding the
+        // whole app gives the keyboard back to the previous one.
+        if let Some(app) = app()
+            && app.isActive()
+        {
+            app.hide(None);
+        }
     }
+}
+
+fn app() -> Option<Retained<NSApplication>> {
+    MainThreadMarker::new().map(NSApplication::sharedApplication)
 }
 
 /// The usable part of the screen with the mouse pointer.
