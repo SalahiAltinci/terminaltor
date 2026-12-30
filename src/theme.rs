@@ -163,6 +163,10 @@ fn pack(color: Rgb) -> u32 {
     u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)
 }
 
+/// Opacity of the text color for less important text. Mixed with the background color
+/// instead, it would be hard to read when the window is see-through.
+pub const QUIET: f32 = 0.55;
+
 /// Moves `from` toward `to` by `amount`, 0.0 to 1.0.
 pub fn mix(from: u32, to: u32, amount: f32) -> u32 {
     let channel = |shift: u32| {

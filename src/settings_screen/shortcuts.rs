@@ -184,8 +184,8 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = &Settings::get(cx).theme;
-        let line = hsla(mix(theme.background, theme.foreground, 0.2));
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let line = hsla(theme.foreground).opacity(LINE);
+        let quiet = hsla(theme.foreground).opacity(QUIET);
         let accent = hsla(theme.accent);
         let recording = self
             .recording
@@ -267,7 +267,7 @@ impl SettingsScreen {
 
     pub(super) fn render_shortcuts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = &Settings::get(cx).theme;
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let quiet = hsla(theme.foreground).opacity(QUIET);
         let mut rows = vec![
             self.render_shortcuts_of(
                 hotkey::NAME,

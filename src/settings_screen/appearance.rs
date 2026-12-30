@@ -193,7 +193,7 @@ impl SettingsScreen {
     fn choice(&self, id: String, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &Settings::get(cx).theme;
         let accent = hsla(theme.accent);
-        let line = hsla(mix(theme.background, theme.foreground, 0.2));
+        let line = hsla(theme.foreground).opacity(LINE);
         div()
             .id(SharedString::from(id))
             .flex_none()
@@ -328,7 +328,7 @@ impl SettingsScreen {
             .into_any_element();
         let quiet = {
             let theme = &Settings::get(cx).theme;
-            hsla(mix(theme.foreground, theme.background, 0.45))
+            hsla(theme.foreground).opacity(QUIET)
         };
         div()
             .child(self.row(name, switch.label, None, vec![button], cx))
@@ -347,7 +347,7 @@ impl SettingsScreen {
         let value = (color.value)(&Settings::get(cx).config.colors).to_string();
         let line = {
             let theme = &Settings::get(cx).theme;
-            hsla(mix(theme.background, theme.foreground, 0.2))
+            hsla(theme.foreground).opacity(LINE)
         };
         let sample = div()
             .size(px(16.0))

@@ -16,12 +16,16 @@ use crate::{
     config::Change,
     fonts,
     settings::Settings,
-    theme::{hsla, mix},
+    theme::{QUIET, hsla},
 };
 use appearance::Editing;
 use shortcuts::Recording;
 
 const WIDTH: f32 = 640.0;
+
+// Opacity of the text color, see `QUIET`.
+const LINE: f32 = 0.2;
+const HOVER: f32 = 0.05;
 
 pub enum ScreenEvent {
     /// Recording starts or ends without a change.
@@ -90,7 +94,7 @@ impl SettingsScreen {
             .px(px(8.0))
             .pt(px(14.0))
             .pb(px(4.0))
-            .text_color(hsla(mix(theme.foreground, theme.background, 0.45)))
+            .text_color(hsla(theme.foreground).opacity(QUIET))
             .child(text)
             .into_any_element()
     }
@@ -104,7 +108,7 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = &Settings::get(cx).theme;
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let quiet = hsla(theme.foreground).opacity(QUIET);
         let bright = hsla(theme.foreground);
         div()
             .id(SharedString::from(format!("{row}-{id}")))
@@ -128,7 +132,7 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = &Settings::get(cx).theme;
-        let hover = hsla(mix(theme.background, theme.foreground, 0.05));
+        let hover = hsla(theme.foreground).opacity(HOVER);
         let reset = reset.map(|changes| {
             self.row_link(id, "reset", "Reset", cx).on_mouse_down(
                 MouseButton::Left,
@@ -156,7 +160,7 @@ impl SettingsScreen {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = &Settings::get(cx).theme;
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let quiet = hsla(theme.foreground).opacity(QUIET);
         let bright = hsla(theme.foreground);
         let accent = hsla(theme.accent);
         let hint = match (&self.message, &self.recording) {
@@ -165,7 +169,7 @@ impl SettingsScreen {
             (None, None) if self.page == Page::Shortcuts => "Click a shortcut to change it.".into(),
             (None, None) => "".into(),
         };
-        let line = hsla(mix(theme.background, theme.foreground, 0.2));
+        let line = hsla(theme.foreground).opacity(LINE);
         let tabs = [
             ("Shortcuts", Page::Shortcuts),
             ("Appearance", Page::Appearance),
@@ -240,9 +244,7 @@ impl SettingsScreen {
 
 impl Render for SettingsScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &Settings::get(cx).theme;
-        let background = hsla(theme.background);
-        let foreground = hsla(theme.foreground);
+        let foreground = hsla(Settings::get(cx).theme.foreground);
         let rows = match self.page {
             Page::Shortcuts => self.render_shortcuts(cx),
             Page::Appearance => self.render_appearance(cx),
@@ -254,7 +256,6 @@ impl Render for SettingsScreen {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(background)
             .text_size(px(12.0))
             .text_color(foreground)
             .flex()

@@ -27,7 +27,7 @@ use crate::{
     settings::Settings,
     settings_screen::{ScreenEvent, SettingsScreen},
     text_field::{FieldEvent, TextField},
-    theme::{hsla, mix},
+    theme::{QUIET, hsla, mix},
     view::{PaneEvent, TerminalView},
 };
 
@@ -1032,7 +1032,7 @@ impl Workspace {
         };
         let theme = &Settings::get(cx).theme;
         let shade = hsla(theme.background).opacity(0.35);
-        let line = hsla(mix(theme.background, theme.foreground, 0.16));
+        let line = hsla(theme.foreground).opacity(0.16);
 
         if tab.zoomed {
             return self
@@ -1121,8 +1121,8 @@ impl Workspace {
         let theme = &Settings::get(cx).theme;
         let accent = hsla(theme.accent);
         let bright = hsla(theme.foreground);
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
-        let hover = hsla(mix(theme.background, theme.foreground, 0.08));
+        let quiet = hsla(theme.foreground).opacity(QUIET);
+        let hover = hsla(theme.foreground).opacity(0.08);
         let active = index == self.active;
         let id = tab.id;
         let group = SharedString::from(format!("tab-{id}"));
@@ -1207,8 +1207,8 @@ impl Workspace {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = &Settings::get(cx).theme;
-        let line = hsla(mix(theme.background, theme.foreground, 0.12));
-        let quiet = hsla(mix(theme.foreground, theme.background, 0.45));
+        let line = hsla(theme.foreground).opacity(0.12);
+        let quiet = hsla(theme.foreground).opacity(QUIET);
         let bright = hsla(theme.foreground);
         let tabs: Vec<AnyElement> = self
             .tabs
@@ -1352,8 +1352,12 @@ impl Render for Workspace {
                                     .absolute()
                                     .size_full(),
                             )
-                            .children(self.render_panes(cx))
-                            .children(self.screen.as_ref().map(|(screen, _)| screen.clone()))
+                            // Not both: the settings are as see-through as the terminal, so
+                            // its opacity can be judged while changing it.
+                            .children(match &self.screen {
+                                Some((screen, _)) => vec![screen.clone().into_any_element()],
+                                None => self.render_panes(cx),
+                            })
                             .children(self.render_notice(cx)),
                     )
                     .child(self.render_tab_bar(cx)),

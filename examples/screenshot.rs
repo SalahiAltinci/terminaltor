@@ -579,6 +579,23 @@ fn appearance(driver: &mut Driver) {
     assert!(closes(driver));
     driver.click(894.0, 97.0, 1);
     assert!(!closes(driver));
+    // The opacity shows while it changes: less of the light background is left.
+    let brightness = |driver: &mut Driver| {
+        let window = driver.any();
+        let image = driver.cx.capture_screenshot(window);
+        image.expect("the window renders").get_pixel(100, 100).0[0]
+    };
+    let before = brightness(driver);
+    for _ in 0..8 {
+        driver.click(813.0, 396.0, 1);
+    }
+    assert!(driver.setting("opacity").starts_with("opacity = 0.6"));
+    assert!(brightness(driver) < before - 50);
+    driver.save("17-window-see-through");
+    for _ in 0..8 {
+        driver.click(899.0, 396.0, 1);
+    }
+    assert_eq!(brightness(driver), before);
     driver.press("escape");
 
     // All styles of the new font, and the symbols that only it has.
