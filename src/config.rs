@@ -11,8 +11,9 @@ use std::{
 };
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::keymap;
+use crate::{hotkey, keymap};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../assets/default_config.toml");
 
@@ -100,7 +101,7 @@ pub struct ColorConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            hotkey: OneOrMany::One("ctrl+f12".into()),
+            hotkey: OneOrMany::One(hotkey::DEFAULT.into()),
             window: WindowConfig::default(),
             font: FontConfig::default(),
             terminal: TerminalConfig::default(),
@@ -212,6 +213,62 @@ fn write_default(path: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, DEFAULT_CONFIG)
+}
+
+/// New shortcuts for `hotkey` or for one of the commands in `[keys]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub name: &'static str,
+    pub shortcuts: Vec<String>,
+}
+
+pub fn save(path: &Path, changes: &[Change]) -> Result<(), String> {
+    let problem = |error: io::Error| format!("could not change {}: {error}", path.display());
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            write_default(path).map_err(problem)?;
+            DEFAULT_CONFIG.to_string()
+        }
+        other => other.map_err(problem)?,
+    };
+    fs::write(path, change(&text, changes)?).map_err(problem)
+}
+
+/// Changes shortcuts in the text of a config file. Everything else stays as it is,
+/// comments included.
+fn change(text: &str, changes: &[Change]) -> Result<String, String> {
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|_| "config.toml has a mistake. Correct it first, then change shortcuts here.")?;
+    for Change { name, shortcuts } in changes {
+        let table: &mut dyn TableLike = if *name == hotkey::NAME {
+            document.as_table_mut()
+        } else {
+            document
+                .entry("keys")
+                .or_insert_with(toml_edit::table)
+                .as_table_like_mut()
+                .ok_or("keys in config.toml is not a table")?
+        };
+        let mut value = match shortcuts.as_slice() {
+            [] => Value::from(""),
+            [one] => Value::from(one),
+            many => Value::from_iter(many),
+        };
+        match table.get_mut(name) {
+            Some(item) => {
+                if let Some(old) = item.as_value() {
+                    // Spaces before and the comment after the value.
+                    value.decor_mut().clone_from(old.decor());
+                }
+                *item = Item::Value(value);
+            }
+            None => {
+                table.insert(name, Item::Value(value));
+            }
+        }
+    }
+    Ok(document.to_string())
 }
 
 pub fn parse(text: &str) -> Loaded {
@@ -389,5 +446,48 @@ mod tests {
         assert_eq!(parse_hex("ff8000"), None);
         assert_eq!(parse_hex("#ff80"), None);
         assert_eq!(parse_hex("#+f8000"), None);
+    }
+    fn changed(text: &str, name: &'static str, shortcuts: &[&str]) -> String {
+        let shortcuts = shortcuts.iter().map(|it| it.to_string()).collect();
+        change(text, &[Change { name, shortcuts }]).unwrap()
+    }
+
+    #[test]
+    fn changing_a_shortcut_keeps_the_rest_of_the_file() {
+        let text = changed(DEFAULT_CONFIG, "close_pane", &["cmd+x", "f3"]);
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace(
+                "close_pane = \"cmd+w\" ",
+                "close_pane = [\"cmd+x\", \"f3\"] "
+            )
+        );
+        let text = changed(DEFAULT_CONFIG, hotkey::NAME, &["f12"]);
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace("\nhotkey = \"ctrl+f12\"", "\nhotkey = \"f12\"")
+        );
+    }
+
+    #[test]
+    fn changing_a_shortcut_works_in_a_short_file() {
+        let text = changed("[font]\nsize = 15.0\n", "new_tab", &["cmd+n"]);
+        let text = changed(&text, "quit", &[]);
+        let text = changed(&text, hotkey::NAME, &["f12", "alt+space"]);
+        let loaded = parse(&text);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.font.size, 15.0);
+        assert_eq!(loaded.config.hotkey.entries(), ["f12", "alt+space"]);
+        assert_eq!(loaded.config.keys["new_tab"].entries(), ["cmd+n"]);
+        assert!(loaded.config.keys["quit"].entries().is_empty());
+    }
+
+    #[test]
+    fn a_broken_file_is_not_changed() {
+        let quit = Change {
+            name: "quit",
+            shortcuts: Vec::new(),
+        };
+        assert!(change("size = = 3", &[quit]).is_err());
     }
 }

@@ -43,11 +43,13 @@ ansi = [
   "#666d7c", "#f0848c", "#a5d982", "#efc26b", "#82bdfa", "#d794ea", "#6fd0db", "#f2f4f8",
 ]
 
-# Shortcuts inside the window. Each one is a string or a list. "" turns it off.
+# Shortcuts inside the window. You can also change them on the settings screen (cmd+,).
+# Each one is a string or a list. "" turns it off.
 # Modifiers: cmd, ctrl, alt (Option), shift.
 [keys]
 new_tab = "cmd+t"
 close_pane = "cmd+w"        # closes the tab with its last pane
+rename_tab = "cmd+shift+r"  # or double-click the tab
 next_tab = ["ctrl+tab", "cmd+shift+right"]
 previous_tab = ["ctrl+shift+tab", "cmd+shift+left"]
 move_tab_right = "cmd+ctrl+shift+right"
@@ -87,6 +89,6 @@ increase_font = ["cmd+=", "cmd++", "cmd+*"]
 decrease_font = "cmd+-"
 reset_font = "cmd+0"
 toggle_full_height = "cmd+enter"
-open_config = "cmd+,"
+open_config = "cmd+,"       # the settings screen
 hide = ""
 quit = "cmd+q"

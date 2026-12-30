@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use gpui::{Action, App, KeyBinding};
+use gpui::{Action, App, KeyBinding, Keystroke};
 
 use crate::{config::OneOrMany, panes::Direction};
 
@@ -17,6 +17,7 @@ pub enum Command {
     MoveTabLeft,
     SelectTab(usize),
     LastTab,
+    RenameTab,
     SplitRight,
     SplitDown,
     Focus(Direction),
@@ -44,106 +45,252 @@ pub enum Command {
 #[action(namespace = terminaltor, no_json)]
 pub struct Run(pub Command);
 
-/// Config name, command, default shortcuts.
-const COMMANDS: &[(&str, Command, &[&str])] = &[
-    ("new_tab", Command::NewTab, &["cmd+t"]),
-    ("close_pane", Command::ClosePane, &["cmd+w"]),
+impl Command {
+    /// Whether holding the keys down runs the command again and again. Commands that
+    /// open, close or switch something run once per press.
+    pub fn repeats(self) -> bool {
+        !matches!(
+            self,
+            Self::NewTab
+                | Self::ClosePane
+                | Self::RenameTab
+                | Self::SplitRight
+                | Self::SplitDown
+                | Self::ZoomPane
+                | Self::ToggleFullHeight
+                | Self::OpenConfig
+                | Self::Hide
+                | Self::Quit
+        )
+    }
+}
+
+pub struct Entry {
+    /// Name in the config file.
+    pub name: &'static str,
+    /// Name on the settings screen.
+    pub label: &'static str,
+    pub command: Command,
+    pub defaults: &'static [&'static str],
+}
+
+const fn entry(
+    name: &'static str,
+    label: &'static str,
+    command: Command,
+    defaults: &'static [&'static str],
+) -> Entry {
+    Entry {
+        name,
+        label,
+        command,
+        defaults,
+    }
+}
+
+/// All commands, grouped the way the settings screen shows them.
+pub const GROUPS: &[(&str, &[Entry])] = &[
     (
-        "next_tab",
-        Command::NextTab,
-        &["ctrl+tab", "cmd+shift+right"],
+        "Tabs",
+        &[
+            entry("new_tab", "New tab", Command::NewTab, &["cmd+t"]),
+            entry(
+                "close_pane",
+                "Close pane, or tab with one pane",
+                Command::ClosePane,
+                &["cmd+w"],
+            ),
+            entry(
+                "rename_tab",
+                "Rename tab",
+                Command::RenameTab,
+                &["cmd+shift+r"],
+            ),
+            entry(
+                "next_tab",
+                "Next tab",
+                Command::NextTab,
+                &["ctrl+tab", "cmd+shift+right"],
+            ),
+            entry(
+                "previous_tab",
+                "Previous tab",
+                Command::PreviousTab,
+                &["ctrl+shift+tab", "cmd+shift+left"],
+            ),
+            entry(
+                "move_tab_right",
+                "Move tab right",
+                Command::MoveTabRight,
+                &["cmd+ctrl+shift+right"],
+            ),
+            entry(
+                "move_tab_left",
+                "Move tab left",
+                Command::MoveTabLeft,
+                &["cmd+ctrl+shift+left"],
+            ),
+            entry("tab_1", "Go to tab 1", Command::SelectTab(0), &["cmd+1"]),
+            entry("tab_2", "Go to tab 2", Command::SelectTab(1), &["cmd+2"]),
+            entry("tab_3", "Go to tab 3", Command::SelectTab(2), &["cmd+3"]),
+            entry("tab_4", "Go to tab 4", Command::SelectTab(3), &["cmd+4"]),
+            entry("tab_5", "Go to tab 5", Command::SelectTab(4), &["cmd+5"]),
+            entry("tab_6", "Go to tab 6", Command::SelectTab(5), &["cmd+6"]),
+            entry("tab_7", "Go to tab 7", Command::SelectTab(6), &["cmd+7"]),
+            entry("tab_8", "Go to tab 8", Command::SelectTab(7), &["cmd+8"]),
+            entry(
+                "last_tab",
+                "Go to the last tab",
+                Command::LastTab,
+                &["cmd+9"],
+            ),
+        ],
     ),
     (
-        "previous_tab",
-        Command::PreviousTab,
-        &["ctrl+shift+tab", "cmd+shift+left"],
+        "Panes",
+        &[
+            entry(
+                "split_right",
+                "Split right",
+                Command::SplitRight,
+                &["cmd+d"],
+            ),
+            entry(
+                "split_down",
+                "Split down",
+                Command::SplitDown,
+                &["cmd+shift+d"],
+            ),
+            entry(
+                "focus_left",
+                "Go to the pane on the left",
+                Command::Focus(Direction::Left),
+                &["cmd+alt+left"],
+            ),
+            entry(
+                "focus_right",
+                "Go to the pane on the right",
+                Command::Focus(Direction::Right),
+                &["cmd+alt+right"],
+            ),
+            entry(
+                "focus_up",
+                "Go to the pane above",
+                Command::Focus(Direction::Up),
+                &["cmd+alt+up"],
+            ),
+            entry(
+                "focus_down",
+                "Go to the pane below",
+                Command::Focus(Direction::Down),
+                &["cmd+alt+down"],
+            ),
+            entry(
+                "resize_left",
+                "Move the divider left",
+                Command::Resize(Direction::Left),
+                &["cmd+ctrl+left"],
+            ),
+            entry(
+                "resize_right",
+                "Move the divider right",
+                Command::Resize(Direction::Right),
+                &["cmd+ctrl+right"],
+            ),
+            entry(
+                "resize_up",
+                "Move the divider up",
+                Command::Resize(Direction::Up),
+                &["cmd+ctrl+up"],
+            ),
+            entry(
+                "resize_down",
+                "Move the divider down",
+                Command::Resize(Direction::Down),
+                &["cmd+ctrl+down"],
+            ),
+            entry(
+                "zoom_pane",
+                "Show only this pane, and back",
+                Command::ZoomPane,
+                &["cmd+shift+enter"],
+            ),
+        ],
     ),
     (
-        "move_tab_right",
-        Command::MoveTabRight,
-        &["cmd+ctrl+shift+right"],
+        "Text",
+        &[
+            entry("copy", "Copy", Command::Copy, &["cmd+c"]),
+            entry("paste", "Paste", Command::Paste, &["cmd+v"]),
+            entry("select_all", "Select all", Command::SelectAll, &["cmd+a"]),
+            entry("clear", "Clear", Command::Clear, &["cmd+k"]),
+            entry(
+                "scroll_page_up",
+                "Scroll one page up",
+                Command::ScrollPageUp,
+                &["shift+pageup"],
+            ),
+            entry(
+                "scroll_page_down",
+                "Scroll one page down",
+                Command::ScrollPageDown,
+                &["shift+pagedown"],
+            ),
+            entry(
+                "scroll_to_top",
+                "Scroll to the top",
+                Command::ScrollToTop,
+                &["cmd+home"],
+            ),
+            entry(
+                "scroll_to_bottom",
+                "Scroll to the bottom",
+                Command::ScrollToBottom,
+                &["cmd+end"],
+            ),
+            entry(
+                "increase_font",
+                "Bigger text",
+                Command::IncreaseFont,
+                &["cmd+=", "cmd++", "cmd+*"],
+            ),
+            entry(
+                "decrease_font",
+                "Smaller text",
+                Command::DecreaseFont,
+                &["cmd+-"],
+            ),
+            entry(
+                "reset_font",
+                "Normal text size",
+                Command::ResetFont,
+                &["cmd+0"],
+            ),
+        ],
     ),
     (
-        "move_tab_left",
-        Command::MoveTabLeft,
-        &["cmd+ctrl+shift+left"],
+        "Window",
+        &[
+            entry(
+                "toggle_full_height",
+                "Full height, and back",
+                Command::ToggleFullHeight,
+                &["cmd+enter"],
+            ),
+            entry("open_config", "Settings", Command::OpenConfig, &["cmd+,"]),
+            entry("hide", "Hide", Command::Hide, &[]),
+            entry("quit", "Quit", Command::Quit, &["cmd+q"]),
+        ],
     ),
-    ("tab_1", Command::SelectTab(0), &["cmd+1"]),
-    ("tab_2", Command::SelectTab(1), &["cmd+2"]),
-    ("tab_3", Command::SelectTab(2), &["cmd+3"]),
-    ("tab_4", Command::SelectTab(3), &["cmd+4"]),
-    ("tab_5", Command::SelectTab(4), &["cmd+5"]),
-    ("tab_6", Command::SelectTab(5), &["cmd+6"]),
-    ("tab_7", Command::SelectTab(6), &["cmd+7"]),
-    ("tab_8", Command::SelectTab(7), &["cmd+8"]),
-    ("last_tab", Command::LastTab, &["cmd+9"]),
-    ("split_right", Command::SplitRight, &["cmd+d"]),
-    ("split_down", Command::SplitDown, &["cmd+shift+d"]),
-    (
-        "focus_left",
-        Command::Focus(Direction::Left),
-        &["cmd+alt+left"],
-    ),
-    (
-        "focus_right",
-        Command::Focus(Direction::Right),
-        &["cmd+alt+right"],
-    ),
-    ("focus_up", Command::Focus(Direction::Up), &["cmd+alt+up"]),
-    (
-        "focus_down",
-        Command::Focus(Direction::Down),
-        &["cmd+alt+down"],
-    ),
-    (
-        "resize_left",
-        Command::Resize(Direction::Left),
-        &["cmd+ctrl+left"],
-    ),
-    (
-        "resize_right",
-        Command::Resize(Direction::Right),
-        &["cmd+ctrl+right"],
-    ),
-    (
-        "resize_up",
-        Command::Resize(Direction::Up),
-        &["cmd+ctrl+up"],
-    ),
-    (
-        "resize_down",
-        Command::Resize(Direction::Down),
-        &["cmd+ctrl+down"],
-    ),
-    ("zoom_pane", Command::ZoomPane, &["cmd+shift+enter"]),
-    ("copy", Command::Copy, &["cmd+c"]),
-    ("paste", Command::Paste, &["cmd+v"]),
-    ("select_all", Command::SelectAll, &["cmd+a"]),
-    ("clear", Command::Clear, &["cmd+k"]),
-    ("scroll_page_up", Command::ScrollPageUp, &["shift+pageup"]),
-    (
-        "scroll_page_down",
-        Command::ScrollPageDown,
-        &["shift+pagedown"],
-    ),
-    ("scroll_to_top", Command::ScrollToTop, &["cmd+home"]),
-    ("scroll_to_bottom", Command::ScrollToBottom, &["cmd+end"]),
-    (
-        "increase_font",
-        Command::IncreaseFont,
-        &["cmd+=", "cmd++", "cmd+*"],
-    ),
-    ("decrease_font", Command::DecreaseFont, &["cmd+-"]),
-    ("reset_font", Command::ResetFont, &["cmd+0"]),
-    (
-        "toggle_full_height",
-        Command::ToggleFullHeight,
-        &["cmd+enter"],
-    ),
-    ("open_config", Command::OpenConfig, &["cmd+,"]),
-    ("hide", Command::Hide, &[]),
-    ("quit", Command::Quit, &["cmd+q"]),
 ];
+
+fn entries() -> impl Iterator<Item = &'static Entry> {
+    GROUPS.iter().flat_map(|(_, entries)| *entries)
+}
+
+pub fn find(name: &str) -> Option<&'static Entry> {
+    entries().find(|entry| entry.name == name)
+}
 
 const NAMED_KEYS: &[&str] = &[
     "backspace",
@@ -163,28 +310,45 @@ const NAMED_KEYS: &[&str] = &[
     "up",
 ];
 
+/// The shortcuts of a command as the config file writes them.
+pub fn shortcuts<'a>(user: &'a BTreeMap<String, OneOrMany>, entry: &Entry) -> Vec<&'a str> {
+    user.get(entry.name)
+        .map_or_else(|| entry.defaults.to_vec(), OneOrMany::entries)
+}
+
 /// Shortcuts in GPUI's notation with their commands. Invalid entries are left out,
 /// [`check`] reports them.
 pub fn bindings(user: &BTreeMap<String, OneOrMany>) -> Vec<(String, Command)> {
     let mut result = Vec::new();
-    for (name, command, defaults) in COMMANDS {
-        let shortcuts = user
-            .get(*name)
-            .map_or_else(|| defaults.to_vec(), OneOrMany::entries);
-        for shortcut in shortcuts {
+    for entry in entries() {
+        for shortcut in shortcuts(user, entry) {
             if let Ok(keystroke) = to_gpui(shortcut) {
-                result.push((keystroke, *command));
+                result.push((keystroke, entry.command));
             }
         }
     }
     result
 }
 
+/// The command that has this shortcut.
+pub fn owner(user: &BTreeMap<String, OneOrMany>, shortcut: &str) -> Option<&'static Entry> {
+    entries().find(|entry| {
+        shortcuts(user, entry)
+            .iter()
+            .any(|candidate| same(candidate, shortcut))
+    })
+}
+
+/// Whether two shortcuts mean the same keys, however they are written.
+pub fn same(one: &str, other: &str) -> bool {
+    matches!((to_gpui(one), to_gpui(other)), (Ok(one), Ok(other)) if one == other)
+}
+
 /// Describes unknown command names, unreadable shortcuts and shortcuts used twice.
 pub fn check(user: &BTreeMap<String, OneOrMany>) -> Vec<String> {
     let mut warnings = Vec::new();
     for (name, shortcuts) in user {
-        if !COMMANDS.iter().any(|(known, ..)| known == name) {
+        if find(name).is_none() {
             warnings.push(format!("keys.{name}: there is no such command"));
             continue;
         }
@@ -196,10 +360,9 @@ pub fn check(user: &BTreeMap<String, OneOrMany>) -> Vec<String> {
     }
 
     let name_of = |command: Command| {
-        COMMANDS
-            .iter()
-            .find(|(_, candidate, _)| *candidate == command)
-            .map_or("?", |(name, ..)| name)
+        entries()
+            .find(|entry| entry.command == command)
+            .map_or("?", |entry| entry.name)
     };
     let mut owners: HashMap<String, Command> = HashMap::new();
     for (keystroke, command) in bindings(user) {
@@ -230,16 +393,74 @@ pub fn install(user: &BTreeMap<String, OneOrMany>, cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// Turns `cmd+shift+d` into GPUI's `cmd-shift-d`, with the modifiers in a fixed order
-/// so equal shortcuts compare equal.
-fn to_gpui(shortcut: &str) -> Result<String, String> {
-    let invalid = |reason: &str| format!("\"{shortcut}\" {reason}");
+/// Writes a key press the way the config file does, or says why it cannot be a shortcut.
+pub fn from_keystroke(typed: &Keystroke) -> Result<String, String> {
+    let held = &typed.modifiers;
+    let shortcut = join(
+        [held.platform, held.control, held.alt, held.shift],
+        &typed.key,
+    );
+    let expected = keystroke(
+        [held.platform, held.control, held.alt, held.shift],
+        &typed.key,
+    );
+    // Reading it back must give the same keys, or the shortcut would never fire.
+    if held.function || to_gpui(&shortcut)? != expected {
+        return Err(format!("{} cannot be a shortcut", pretty(&shortcut)));
+    }
+    Ok(shortcut)
+}
+
+/// Joins the held modifiers (cmd, ctrl, alt, shift) and the key with `+`.
+pub fn join(held: [bool; 4], key: &str) -> String {
+    let mut parts: Vec<&str> = ["cmd", "ctrl", "alt", "shift"]
+        .into_iter()
+        .zip(held)
+        .filter_map(|(name, held)| held.then_some(name))
+        .collect();
+    parts.push(key);
+    parts.join("+")
+}
+
+/// Turns `cmd+shift+left` into `Cmd+Shift+←` for the screen.
+pub fn pretty(shortcut: &str) -> String {
+    let (modifiers, key) = split(shortcut);
+    let mut parts: Vec<String> = modifiers
+        .iter()
+        .map(|modifier| match modifier.to_ascii_lowercase().as_str() {
+            "alt" | "option" | "opt" => "Option".into(),
+            "command" | "super" => "Cmd".into(),
+            "control" => "Ctrl".into(),
+            other => capitalized(other),
+        })
+        .collect();
+    parts.push(match key.to_lowercase().as_str() {
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "pageup" => "Page Up".into(),
+        "pagedown" => "Page Down".into(),
+        "escape" => "Esc".into(),
+        other => capitalized(other),
+    });
+    parts.join("+")
+}
+
+/// Only the 26 basic letters change, so ı and i stay different.
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_ascii_uppercase().to_string() + characters.as_str()
+    })
+}
+
+/// Splits `cmd+shift+d` into its modifiers and the key, which can be the plus key itself.
+pub fn split(shortcut: &str) -> (Vec<String>, String) {
     let compact: String = shortcut
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect();
-
-    // The plus key itself: "cmd++" or just "+".
     let (modifiers, key) = if compact == "+" {
         ("", "+")
     } else if let Some(modifiers) = compact.strip_suffix("++") {
@@ -247,9 +468,22 @@ fn to_gpui(shortcut: &str) -> Result<String, String> {
     } else {
         compact.rsplit_once('+').unwrap_or(("", &compact))
     };
+    let modifiers = modifiers
+        .split('+')
+        .filter(|part| !part.is_empty())
+        .map(String::from)
+        .collect();
+    (modifiers, key.to_string())
+}
+
+/// Turns `cmd+shift+d` into GPUI's `cmd-shift-d`, with the modifiers in a fixed order
+/// so equal shortcuts compare equal.
+fn to_gpui(shortcut: &str) -> Result<String, String> {
+    let invalid = |reason: &str| format!("\"{shortcut}\" {reason}");
+    let (modifiers, key) = split(shortcut);
 
     let (mut cmd, mut ctrl, mut alt, mut shift) = (false, false, false, false);
-    for modifier in modifiers.split('+').filter(|part| !part.is_empty()) {
+    for modifier in &modifiers {
         match modifier.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "super" => cmd = true,
             "ctrl" | "control" => ctrl = true,
@@ -280,6 +514,10 @@ fn to_gpui(shortcut: &str) -> Result<String, String> {
         ));
     }
 
+    Ok(keystroke([cmd, ctrl, alt, shift], &key))
+}
+
+fn keystroke([cmd, ctrl, alt, shift]: [bool; 4], key: &str) -> String {
     let mut keystroke = String::new();
     for (pressed, name) in [
         (ctrl, "ctrl-"),
@@ -291,8 +529,8 @@ fn to_gpui(shortcut: &str) -> Result<String, String> {
             keystroke.push_str(name);
         }
     }
-    keystroke.push_str(&key);
-    Ok(keystroke)
+    keystroke.push_str(key);
+    keystroke
 }
 
 #[cfg(test)]
@@ -362,5 +600,52 @@ mod tests {
                 .any(|w| w.contains("new_tab") && w.contains("close_pane"))
         );
         assert!(warnings.iter().any(|w| w.contains("nwe_tab")));
+    }
+    fn typed(keys: &'static str) -> Result<String, String> {
+        from_keystroke(&Keystroke::parse(keys).unwrap())
+    }
+
+    #[test]
+    fn records_key_presses_in_the_notation_of_the_config() {
+        assert_eq!(typed("cmd-shift-d").unwrap(), "cmd+shift+d");
+        assert_eq!(typed("ctrl-tab").unwrap(), "ctrl+tab");
+        assert_eq!(typed("cmd-+").unwrap(), "cmd++");
+        assert_eq!(typed("cmd--").unwrap(), "cmd+-");
+        assert_eq!(typed("cmd-ş").unwrap(), "cmd+ş");
+        assert_eq!(typed("f5").unwrap(), "f5");
+        assert!(typed("d").is_err());
+        assert!(typed("cmd-fn-d").is_err());
+    }
+
+    #[test]
+    fn refuses_a_key_press_that_would_be_read_back_as_another_one() {
+        // Shift with ı on a Turkish keyboard: the key arrives as a capital I without shift.
+        let mut press = Keystroke::parse("cmd-i").unwrap();
+        press.key = "I".into();
+        assert!(from_keystroke(&press).is_err());
+    }
+
+    #[test]
+    fn shows_shortcuts_like_the_keyboard() {
+        assert_eq!(pretty("cmd+shift+left"), "Cmd+Shift+←");
+        assert_eq!(pretty("ctrl+alt+t"), "Ctrl+Option+T");
+        assert_eq!(pretty("cmd++"), "Cmd++");
+        assert_eq!(pretty("cmd+ı"), "Cmd+ı");
+        assert_eq!(pretty("ctrl+f12"), "Ctrl+F12");
+    }
+
+    #[test]
+    fn finds_the_owner_of_a_shortcut() {
+        let keys = user(&[("new_tab", "cmd+n")]);
+        assert_eq!(owner(&keys, "cmd+n").unwrap().name, "new_tab");
+        assert_eq!(owner(&keys, "shift+cmd+d").unwrap().name, "split_down");
+        assert!(owner(&keys, "cmd+t").is_none());
+    }
+
+    #[test]
+    fn names_are_unique() {
+        for entry in entries() {
+            assert_eq!(entries().filter(|it| it.name == entry.name).count(), 1);
+        }
     }
 }

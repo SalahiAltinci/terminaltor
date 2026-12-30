@@ -7,10 +7,10 @@
 use gpui::Window;
 use objc2::{MainThreadMarker, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Just below the menu bar (24) and above the windows of other apps.
@@ -86,6 +86,56 @@ impl Panel {
             app.hide(None);
         }
     }
+}
+
+/// The parts of a native key press that GPUI does not pass on.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyPress {
+    /// Position on the keyboard, the same on every layout.
+    pub code: u16,
+    pub shift: bool,
+    /// The key is held down and this is not the first event.
+    pub repeated: bool,
+}
+
+/// The key press that is being handled right now.
+pub fn key_press() -> Option<KeyPress> {
+    let event = app()?.currentEvent()?;
+    (event.r#type() == NSEventType::KeyDown).then(|| KeyPress {
+        code: event.keyCode(),
+        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
+        repeated: event.isARepeat(),
+    })
+}
+
+/// What the key in this position types with the current keyboard layout. `None` for keys
+/// without a character, such as F12 and the arrows.
+pub fn character_at(code: u16) -> Option<String> {
+    // Reading the layout is allowed on the main thread only.
+    MainThreadMarker::new()?;
+    let none = NSString::new();
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::ZERO,
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        &none,
+        &none,
+        false,
+        code,
+    )?;
+    let text = event
+        .charactersByApplyingModifiers(NSEventModifierFlags::empty())?
+        .to_string();
+    // macOS describes the other keys with control and private use characters.
+    let visible = |character: char| {
+        !character.is_control()
+            && !character.is_whitespace()
+            && !('\u{f700}'..='\u{f8ff}').contains(&character)
+    };
+    (!text.is_empty() && text.chars().all(visible)).then_some(text)
 }
 
 fn app() -> Option<Retained<NSApplication>> {

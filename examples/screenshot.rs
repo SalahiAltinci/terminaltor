@@ -6,7 +6,10 @@
 
 use std::{fs, path::PathBuf, thread, time::Duration};
 
-use gpui::{AnyWindowHandle, AppContext, VisualTestAppContext, WindowHandle, px, size};
+use gpui::{
+    AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, VisualTestAppContext,
+    WindowHandle, point, px, size,
+};
 use terminaltor::{
     config::{self, Config},
     settings::Settings,
@@ -56,6 +59,49 @@ impl Driver {
         let path = self.folder.join(format!("{name}.png"));
         image.save(&path).expect("the folder is writable");
         println!("{}", path.display());
+    }
+
+    fn click(&mut self, x: f32, y: f32, click_count: usize) {
+        let window = self.any();
+        let event = MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(x), px(y)),
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        };
+        self.cx.simulate_event(window, event);
+        self.wait(100);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let window = self.any();
+        self.cx.simulate_input(window, text);
+    }
+
+    fn titles(&mut self) -> Vec<String> {
+        let titles = self
+            .window
+            .update(&mut self.cx, |workspace, _, _| workspace.tab_titles());
+        let titles = titles.expect("the window is open");
+        titles.iter().map(|title| title.to_string()).collect()
+    }
+
+    /// The line of the config file that sets `name`.
+    fn setting(&self, name: &str) -> String {
+        let text = fs::read_to_string(self.folder.join("config.toml")).expect("a config file");
+        text.lines()
+            .find(|line| line.starts_with(&format!("{name} =")))
+            .expect("the setting is in the file")
+            .to_string()
+    }
+
+    /// True when the shell in the focused pane receives what is typed.
+    fn shell_has_keyboard(&mut self) -> bool {
+        let file = self.folder.join("typed");
+        let _ = fs::remove_file(&file);
+        self.enter(&format!("touch '{}' && clear", file.display()));
+        file.exists()
     }
 
     fn check(&mut self, tabs: usize, panes: usize) {
@@ -121,6 +167,8 @@ fn main() {
     driver.press("ctrl-shift-tab");
     driver.save("2-splits");
 
+    names_and_shortcuts(&mut driver);
+
     // Closing a busy pane asks first, the second press closes it.
     driver.press("cmd-w");
     driver.check(2, 4);
@@ -141,4 +189,74 @@ fn main() {
     driver.wait(500);
     driver.check(0, 0);
     println!("all checks passed");
+}
+
+/// Starts and ends on the first of two tabs.
+fn names_and_shortcuts(driver: &mut Driver) {
+    const TAB_BAR: f32 = 545.0;
+    let automatic = driver.titles();
+
+    // Clicking a tab leaves the keyboard with its shell.
+    driver.click(150.0, TAB_BAR, 1);
+    assert!(driver.shell_has_keyboard(), "after a click on a tab");
+
+    // Names: a double click starts, Enter keeps, Escape does not.
+    driver.click(150.0, TAB_BAR, 1);
+    driver.click(150.0, TAB_BAR, 2);
+    driver.type_text("sunucu ğ1");
+    driver.press("backspace");
+    driver.save("5-renaming");
+    driver.press("enter");
+    assert_eq!(driver.titles()[1], "sunucu ğ");
+    assert!(driver.shell_has_keyboard(), "after naming a tab");
+    driver.press("cmd-shift-r");
+    driver.type_text("other");
+    driver.press("escape");
+    assert_eq!(driver.titles()[1], "sunucu ğ");
+    // Leaving the tab keeps the name as well.
+    driver.press("cmd-shift-r");
+    driver.press("right");
+    driver.type_text(" 2");
+    driver.press("ctrl-shift-tab");
+    assert_eq!(driver.titles()[1], "sunucu ğ 2");
+    // Opening the field without a change does not fix the automatic title.
+    driver.press("cmd-shift-r");
+    driver.press("enter");
+    assert_eq!(driver.titles()[0], automatic[0]);
+
+    // Shortcuts: the first row opens the terminal, the second one is a new tab.
+    const SHORTCUT: f32 = 890.0;
+    driver.press("cmd-,");
+    driver.save("6-settings");
+    driver.click(SHORTCUT, 64.0, 1);
+    driver.press("ctrl-alt-t");
+    assert_eq!(driver.setting("hotkey"), "hotkey = \"ctrl+alt+t\"");
+
+    driver.click(SHORTCUT, 152.0, 1);
+    driver.save("7-recording");
+    driver.press("ctrl-alt-t");
+    assert_eq!(
+        driver.setting("new_tab"),
+        "new_tab = \"cmd+t\"",
+        "opens the terminal"
+    );
+    driver.press("cmd-d");
+    assert_eq!(
+        driver.setting("new_tab"),
+        "new_tab = \"cmd+t\"",
+        "asks first"
+    );
+    driver.save("8-conflict");
+    driver.press("cmd-d");
+    assert_eq!(driver.setting("new_tab"), "new_tab = \"cmd+d\"");
+    assert_eq!(driver.setting("split_right"), "split_right = \"\"");
+    driver.save("9-changed");
+    // The settings are still open: Escape closes them, and the new shortcut works.
+    driver.press("escape");
+    driver.check(2, 4);
+    driver.press("cmd-d");
+    driver.check(3, 5);
+    driver.press("cmd-w");
+    driver.check(2, 4);
+    driver.press("cmd-1");
 }

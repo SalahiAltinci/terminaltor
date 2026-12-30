@@ -11,17 +11,19 @@ use std::{
 use alacritty_terminal::grid::Scroll;
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, MouseButton,
-    MouseMoveEvent, Pixels, Render, SharedString, Subscription, Task, Window, canvas, div,
-    prelude::*, px, relative,
+    MouseDownEvent, MouseMoveEvent, Pixels, Render, SharedString, Subscription, Task, Window,
+    canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
     config,
     hotkey::Hotkeys,
     keymap::{self, Command, Run},
-    panel::{Panel, Placement},
+    name_field::{NameEvent, NameField},
+    panel::{self, Panel, Placement},
     panes::{Axis, Direction, Divider, PaneId, Tree},
     settings::Settings,
+    settings_screen::{ScreenEvent, SettingsScreen},
     theme::{hsla, mix},
     view::{PaneEvent, TerminalView},
 };
@@ -40,7 +42,24 @@ struct Tab {
     zoomed: bool,
     /// A bell rang while the tab was out of sight.
     attention: bool,
+    /// What runs in the tab, or its folder.
     label: SharedString,
+    /// The name the user gave it. Takes the place of the label.
+    name: Option<SharedString>,
+}
+
+/// The tab whose name is being edited.
+struct Renaming {
+    tab: u64,
+    old_title: String,
+    field: Entity<NameField>,
+    _events: Subscription,
+}
+
+impl Tab {
+    fn title(&self) -> SharedString {
+        self.name.clone().unwrap_or_else(|| self.label.clone())
+    }
 }
 
 struct Pane {
@@ -61,11 +80,15 @@ pub struct Workspace {
     active: usize,
     panes: HashMap<PaneId, Pane>,
     next_id: u64,
-    /// Has the keyboard while there is no pane.
+    /// Has the keyboard on the settings screen, and while there is no pane.
     focus: FocusHandle,
+    screen: Option<(Entity<SettingsScreen>, Subscription)>,
+    renaming: Option<Renaming>,
 
     panel: Option<Panel>,
     hotkeys: Option<Hotkeys>,
+    /// A shortcut is being recorded, so the system-wide ones are off.
+    hotkeys_paused: bool,
     visible: bool,
     /// 0 is hidden, 1 is fully open.
     progress: f32,
@@ -81,6 +104,7 @@ pub struct Workspace {
     dragging: Option<Vec<bool>>,
     pane_area: Rc<Cell<Bounds<Pixels>>>,
     _activation: Subscription,
+    _keys: Subscription,
     _tick: Task<()>,
 }
 
@@ -101,14 +125,29 @@ impl Workspace {
                 this.hide(cx);
             }
         });
+        let workspace = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            let taken = workspace.update(cx, |this, cx| {
+                let screen = this.screen.as_ref().map(|(screen, _)| screen.clone());
+                screen.is_some_and(|screen| {
+                    screen.update(cx, |screen, cx| screen.on_key(&event.keystroke, cx))
+                })
+            });
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
         Self {
             tabs: Vec::new(),
             active: 0,
             panes: HashMap::new(),
             next_id: 1,
             focus: cx.focus_handle(),
+            screen: None,
+            renaming: None,
             panel,
             hotkeys,
+            hotkeys_paused: false,
             visible: false,
             progress: 0.0,
             last_frame: None,
@@ -120,6 +159,7 @@ impl Workspace {
             dragging: None,
             pane_area: Rc::default(),
             _activation: activation,
+            _keys: keys,
             _tick: Self::tick(cx),
         }
     }
@@ -150,6 +190,11 @@ impl Workspace {
 
     pub fn pane_count(&self) -> usize {
         self.panes.len()
+    }
+
+    /// The texts on the tabs, from left to right.
+    pub fn tab_titles(&self) -> Vec<SharedString> {
+        self.tabs.iter().map(Tab::title).collect()
     }
 
     pub fn is_visible(&self) -> bool {
@@ -186,6 +231,12 @@ impl Workspace {
         self.visible = false;
         self.last_frame = None;
         self.dragging = None;
+        self.finish_renaming(cx);
+        // Without its system-wide shortcut the terminal could not come back.
+        if let Some((screen, _)) = &self.screen {
+            screen.update(cx, |screen, cx| screen.stop(cx));
+        }
+        self.resume_hotkeys(cx);
         cx.notify();
     }
 
@@ -258,9 +309,15 @@ impl Workspace {
         } = loaded;
         if let Some(hotkeys) = &mut self.hotkeys {
             warnings.extend(hotkeys.set(&config.hotkey.entries()));
+            self.hotkeys_paused = false;
         }
         keymap::install(&config.keys, cx);
-        cx.set_global(Settings::new(config));
+        let previous = Settings::get(cx);
+        let zoomed = (previous.config.font.size == config.font.size).then_some(previous.font_size);
+        let mut settings = Settings::new(config);
+        // The text size chosen with the shortcuts lasts until the file sets another one.
+        settings.font_size = zoomed.unwrap_or(settings.font_size);
+        cx.set_global(settings);
         for pane in self.panes.values() {
             pane.view.read(cx).configure(cx);
         }
@@ -286,7 +343,68 @@ impl Workspace {
         for pane in self.panes.values() {
             pane.view.update(cx, |_, cx| cx.notify());
         }
+        if let Some((screen, _)) = &self.screen {
+            screen.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
+    }
+
+    fn pause_hotkeys(&mut self) {
+        if let Some(hotkeys) = &mut self.hotkeys {
+            hotkeys.set(&[]);
+            self.hotkeys_paused = true;
+        }
+    }
+
+    fn resume_hotkeys(&mut self, cx: &mut Context<Self>) {
+        if self.hotkeys_paused
+            && let Some(hotkeys) = &mut self.hotkeys
+        {
+            self.hotkeys_paused = false;
+            let problems = hotkeys.set(&Settings::get(cx).config.hotkey.entries());
+            if !problems.is_empty() {
+                self.notice = Some(problems.join(" ").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = cx.new(|_| SettingsScreen::default());
+        let events = cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
+            ScreenEvent::Recording(true) => this.pause_hotkeys(),
+            ScreenEvent::Recording(false) => this.resume_hotkeys(cx),
+            ScreenEvent::Save(changes) => this.save_shortcuts(changes, cx),
+            ScreenEvent::OpenFile => this.open_config(cx),
+            ScreenEvent::Close => this.close_settings(window, cx),
+        });
+        self.notice = None;
+        self.screen = Some((screen, events));
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen.take().is_some() {
+            self.resume_hotkeys(cx);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn save_shortcuts(&mut self, changes: &[config::Change], cx: &mut Context<Self>) {
+        match config::save(&self.config_path, changes) {
+            Ok(()) => {
+                self.config_time = None;
+                self.reload_config_if_changed(cx);
+            }
+            Err(problem) => {
+                self.notice = Some(problem.into());
+                cx.notify();
+            }
+        }
+        // Reloading turns them on again, unless the file has a mistake.
+        self.resume_hotkeys(cx);
     }
 
     fn open_config(&self, cx: &mut Context<Self>) {
@@ -355,8 +473,10 @@ impl Workspace {
         self.active_view()?.read(cx).directory()
     }
 
-    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.active_view().map_or_else(
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_renaming(cx);
+        let pane = self.active_view().filter(|_| self.screen.is_none());
+        let focus = pane.map_or_else(
             || self.focus.clone(),
             |view| view.read(cx).focus_handle().clone(),
         );
@@ -373,6 +493,7 @@ impl Workspace {
             zoomed: false,
             attention: false,
             label: SharedString::default(),
+            name: None,
         };
         let index = if self.tabs.is_empty() {
             0
@@ -385,6 +506,7 @@ impl Workspace {
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
+            self.close_settings(window, cx);
             self.active = index;
             self.clear_attention();
             self.refresh_labels(cx);
@@ -408,6 +530,50 @@ impl Workspace {
             self.active = target;
             cx.notify();
         }
+    }
+
+    fn start_renaming(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_renaming(cx);
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let title = tab.title().to_string();
+        let field = cx.new(|cx| NameField::new(title.clone(), window, cx));
+        let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+            if matches!(event, NameEvent::Cancelled) {
+                this.renaming = None;
+            }
+            // Moving the keyboard away also keeps the new name.
+            this.focus_active(window, cx);
+            cx.notify();
+        });
+        self.renaming = Some(Renaming {
+            tab: id,
+            old_title: title,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Keeps the name in the field. An empty one brings the automatic title back.
+    fn finish_renaming(&mut self, cx: &mut Context<Self>) {
+        let Some(Renaming {
+            tab,
+            old_title,
+            field,
+            ..
+        }) = self.renaming.take()
+        else {
+            return;
+        };
+        let name = field.read(cx).text().trim().to_string();
+        if let Some(tab) = self.tabs.iter_mut().find(|it| it.id == tab)
+            && old_title != name
+        {
+            tab.name = (!name.is_empty()).then(|| name.into());
+        }
+        cx.notify();
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,6 +752,28 @@ impl Workspace {
     }
 
     fn run(&mut self, Run(command): &Run, window: &mut Window, cx: &mut Context<Self>) {
+        // Holding cmd+w must not close one tab after the other, or confirm its own question.
+        if !command.repeats() && panel::key_press().is_some_and(|press| press.repeated) {
+            return;
+        }
+        if self.screen.is_some() {
+            match command {
+                Command::OpenConfig | Command::ClosePane => {
+                    self.close_settings(window, cx);
+                    return;
+                }
+                // Going to a tab leaves the settings.
+                Command::NewTab
+                | Command::NextTab
+                | Command::PreviousTab
+                | Command::SelectTab(_)
+                | Command::LastTab
+                | Command::ToggleFullHeight
+                | Command::Hide
+                | Command::Quit => {}
+                _ => return,
+            }
+        }
         match *command {
             Command::NewTab => self.new_tab(window, cx),
             Command::ClosePane => self.close_active_pane(window, cx),
@@ -595,6 +783,11 @@ impl Workspace {
             Command::MoveTabLeft => self.move_tab(-1, cx),
             Command::SelectTab(index) => self.select_tab(index, window, cx),
             Command::LastTab => self.select_tab(self.tabs.len().saturating_sub(1), window, cx),
+            Command::RenameTab => {
+                if let Some(id) = self.tabs.get(self.active).map(|tab| tab.id) {
+                    self.start_renaming(id, window, cx);
+                }
+            }
             Command::SplitRight => self.split(Axis::Horizontal, window, cx),
             Command::SplitDown => self.split(Axis::Vertical, window, cx),
             Command::Focus(direction) => self.focus_neighbor(direction, window, cx),
@@ -619,7 +812,7 @@ impl Workspace {
                 self.with_panel(cx, move |panel| panel.place(placement));
                 cx.notify();
             }
-            Command::OpenConfig => self.open_config(cx),
+            Command::OpenConfig => self.open_settings(window, cx),
             Command::Hide => self.hide(cx),
             Command::Quit => self.quit(cx),
             Command::Copy
@@ -782,6 +975,12 @@ impl Workspace {
         let active = index == self.active;
         let id = tab.id;
         let group = SharedString::from(format!("tab-{id}"));
+        let field = self
+            .renaming
+            .as_ref()
+            .filter(|renaming| renaming.tab == id)
+            .map(|renaming| renaming.field.clone());
+        let renaming = field.is_some();
 
         div()
             .id(("tab", id))
@@ -790,6 +989,7 @@ impl Workspace {
             .h_full()
             .min_w(px(96.0))
             .max_w(px(220.0))
+            .when(renaming, |this| this.w(px(220.0)))
             .pl(px(12.0))
             .pr(px(6.0))
             .flex()
@@ -811,7 +1011,12 @@ impl Workspace {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.select_tab(index, window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.select_tab(index, window, cx);
+                    if event.click_count == 2 {
+                        this.start_renaming(id, window, cx);
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
@@ -820,7 +1025,10 @@ impl Workspace {
             .when(tab.attention, |this| {
                 this.child(div().flex_none().size(px(6.0)).rounded_full().bg(accent))
             })
-            .child(div().flex_1().truncate().child(tab.label.clone()))
+            .child(match field {
+                Some(field) => div().flex_1().min_w_0().child(field),
+                None => div().flex_1().truncate().child(tab.title()),
+            })
             .child(
                 div()
                     .id(("close-tab", id))
@@ -865,10 +1073,18 @@ impl Workspace {
             .border_t_1()
             .border_color(line)
             .text_size(px(12.0))
-            .children(tabs)
+            .child(
+                div()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .overflow_hidden()
+                    .children(tabs),
+            )
             .child(
                 div()
                     .id("new-tab")
+                    .flex_none()
                     .h_full()
                     .px(px(12.0))
                     .flex()
@@ -880,6 +1096,29 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("open-settings")
+                    .flex_none()
+                    .h_full()
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .text_color(if self.screen.is_some() { bright } else { quiet })
+                    .hover(|style| style.text_color(bright))
+                    .child("Settings")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.screen.is_some() {
+                                this.close_settings(window, cx);
+                            } else {
+                                this.open_settings(window, cx);
+                            }
+                        }),
                     ),
             )
             .into_any_element()
@@ -927,7 +1166,10 @@ impl Render for Workspace {
 
         div()
             .id("workspace")
-            .track_focus(&self.focus)
+            // Otherwise a click on the tab bar would take the keyboard from the pane.
+            .when(self.screen.is_some() || self.tabs.is_empty(), |this| {
+                this.track_focus(&self.focus)
+            })
             .on_action(cx.listener(Self::run))
             .on_mouse_move(cx.listener(Self::on_drag))
             .on_mouse_up(
@@ -960,6 +1202,7 @@ impl Render for Workspace {
                                     .size_full(),
                             )
                             .children(self.render_panes(cx))
+                            .children(self.screen.as_ref().map(|(screen, _)| screen.clone()))
                             .children(self.render_notice(cx)),
                     )
                     .child(self.render_tab_bar(cx)),

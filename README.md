@@ -5,8 +5,8 @@ A terminal for macOS that drops down from the top of the screen when you press a
 ![Three panes and two tabs](assets/screenshot.png)
 
 - Opens on the screen with the mouse pointer, also above full-screen apps, and gives the keyboard back to the app you came from.
-- Tabs and splits start in the folder you are in.
-- One settings file. Changes apply when you save it.
+- Tabs and splits start in the folder you are in. Double-click a tab to give it a name.
+- A settings screen for the shortcuts: click one and press the new keys. Everything else is in one settings file, and changes apply when you save it.
 - Option keeps typing characters such as `@`, `#` and `{`, so it works with non-US keyboards. Dead keys and input methods work too.
 - Asks before it closes a pane where a program is still running.
 - Marks a tab when a bell rings in it, for example when a long task is done.
@@ -30,11 +30,7 @@ Terminaltor has no Dock icon. To start it with your Mac, add it in System Settin
 
 **Ctrl+F12** opens and closes the terminal. On Mac keyboards F12 is the volume key, so press **fn+Ctrl+F12**, or turn on *Use F1, F2, etc. keys as standard function keys* in System Settings > Keyboard > Keyboard Shortcuts > Function Keys.
 
-For another shortcut, press Cmd+, in Terminaltor and change `hotkey`:
-
-```toml
-hotkey = ["ctrl+f12", "alt+space"]
-```
+For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and press the keys you want.
 
 ## Shortcuts in the window
 
@@ -42,6 +38,7 @@ hotkey = ["ctrl+f12", "alt+space"]
 |---|---|
 | Cmd+T, Cmd+W | New tab, close pane or tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Cmd+1 to 9 | Switch tabs |
+| Cmd+Shift+R, or double-click the tab | Rename the tab. An empty name brings the automatic one back |
 | Cmd+D, Cmd+Shift+D | Split right, split down |
 | Cmd+Option+arrows | Go to another pane |
 | Cmd+Ctrl+arrows | Resize the pane, or drag the line between panes |
@@ -53,11 +50,13 @@ hotkey = ["ctrl+f12", "alt+space"]
 | Cmd+, | Settings |
 | Cmd+Q | Quit |
 
-Every one of them can be changed in `~/.config/terminaltor/config.toml`, together with the window size, font, colors and shell. [The default file](assets/default_config.toml) explains each setting.
+Cmd+, shows all of them and lets you change them. They are saved in `~/.config/terminaltor/config.toml`, which also sets the window size, font, colors and shell. [The default file](assets/default_config.toml) explains each setting.
+
+![The settings screen](assets/settings.png)
 
 ## Not there yet
 
-Search in the scrollback, a settings window, images in the terminal, and signed downloads.
+Search in the scrollback, font and colors on the settings screen, images in the terminal, and signed downloads.
 
 ## Development
 
@@ -74,6 +73,7 @@ cargo run --example screenshot -- target/screenshots   # drives the interface of
 | `grid.rs` | From terminal cells to rectangles and text |
 | `terminal.rs` | The shell and its pseudo terminal |
 | `input.rs` | Keys, paste and mouse events as terminal bytes |
+| `settings_screen.rs`, `name_field.rs` | Changing shortcuts, naming tabs |
 | `panel.rs`, `hotkey.rs` | The native window and the system-wide shortcut |
 | `panes.rs`, `keymap.rs`, `config.rs`, `theme.rs` | Split layout, shortcuts, settings, colors |
 
