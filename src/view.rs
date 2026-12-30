@@ -1,6 +1,6 @@
 //! One pane: paints a terminal and feeds it keyboard and mouse input.
 
-use std::{ops::Range, path::PathBuf, time::Duration};
+use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use alacritty_terminal::{
     event::Event,
@@ -15,14 +15,15 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, ScrollEvent, ShapedLine, StrikethroughStyle, Subscription, Task, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*,
-    px, size,
+    Point, Render, RenderImage, ScrollEvent, ShapedLine, StrikethroughStyle, Subscription, Task,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point,
+    prelude::*, px, size,
 };
 
 use crate::{
     config,
     grid::{self, Cursor, Frame, Run, Style},
+    images,
     input::{self, MouseAction},
     search::{Go, Search},
     settings::{CellSize, Settings},
@@ -79,9 +80,18 @@ pub struct TerminalView {
 
 impl EventEmitter<PaneEvent> for TerminalView {}
 
+struct PaintedPicture {
+    image: Arc<RenderImage>,
+    /// Where the whole picture would be.
+    whole: Bounds<Pixels>,
+    /// The cells that show it.
+    visible: Bounds<Pixels>,
+}
+
 struct Painted {
     frame: Frame,
     geometry: Geometry,
+    pictures: Vec<PaintedPicture>,
     runs: Vec<(Point<Pixels>, ShapedLine)>,
     cursor_text: Option<(Point<Pixels>, ShapedLine)>,
     composing: Option<(Point<Pixels>, ShapedLine)>,
@@ -91,6 +101,15 @@ struct Painted {
 
 impl TerminalView {
     pub fn new(id: u64, directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            for image in this
+                .terminal()
+                .map_or_else(Vec::new, |terminal| terminal.images.clear())
+            {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         Self {
             id,
             state: State::Waiting(directory),
@@ -250,7 +269,8 @@ impl TerminalView {
     pub fn copy(&self, cx: &mut Context<Self>) {
         let text = self
             .terminal()
-            .and_then(|terminal| terminal.term.lock().selection_to_string());
+            .and_then(|terminal| terminal.term.lock().selection_to_string())
+            .map(|text| text.replace(images::PLACEHOLDER, ""));
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -682,6 +702,38 @@ impl TerminalView {
         let at = |line: usize, column: usize| {
             geometry.origin + point(cell.width * column as f32, cell.height * line as f32)
         };
+        let mut pictures = Vec::new();
+        if let State::Running(terminal) = &self.state {
+            for item in &frame.pictures {
+                // Without a picture, it was removed to save memory. Its cells stay empty.
+                let Some(picture) = terminal.images.get(item.part.picture) else {
+                    continue;
+                };
+                let first = at(item.line, item.column);
+                let hidden = point(
+                    cell.width * item.part.column as f32,
+                    cell.height * item.part.row as f32,
+                );
+                pictures.push(PaintedPicture {
+                    image: picture.image,
+                    whole: Bounds::new(
+                        first - hidden,
+                        size(cell.width * picture.width, cell.height * picture.height),
+                    ),
+                    visible: Bounds::new(
+                        first,
+                        size(
+                            cell.width * item.columns as f32,
+                            cell.height * item.lines as f32,
+                        ),
+                    ),
+                });
+            }
+            for image in terminal.images.take_dropped() {
+                // Fails only when the graphics card did not have it.
+                let _ = window.drop_image(image);
+            }
+        }
         let shape = |run: &Run| {
             (
                 at(run.line, run.column),
@@ -724,6 +776,7 @@ impl TerminalView {
         Painted {
             frame,
             geometry,
+            pictures,
             runs,
             cursor_text,
             composing,
@@ -778,6 +831,7 @@ fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
     let Painted {
         frame,
         geometry,
+        pictures,
         runs,
         cursor_text,
         composing,
@@ -814,6 +868,17 @@ fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
             area(item.line, left, right, 0.0, 1.0),
             hsla(item.color),
         ));
+    }
+    for picture in pictures {
+        // Fails only when the graphics card has no room. The text still can be shown.
+        let _ = window.paint_image(
+            picture.visible,
+            picture.whole,
+            Default::default(),
+            picture.image,
+            0,
+            false,
+        );
     }
     for block in &frame.blocks {
         let [left, top, right, bottom] = block.area;

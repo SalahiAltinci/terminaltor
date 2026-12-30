@@ -1,4 +1,4 @@
-//! The page with the colors, the font and the window.
+//! The pages for the appearance and the window.
 
 use gpui::{Entity, Subscription};
 
@@ -103,7 +103,7 @@ const SWITCHES: &[Switch] = &[
     Switch {
         table: "window",
         name: "hide_on_focus_loss",
-        label: "Hide when you click another app",
+        label: "Close when you click somewhere else",
         value: |config| config.window.hide_on_focus_loss,
     },
     Switch {
@@ -154,11 +154,16 @@ impl SettingsScreen {
         rows.push(self.title("Text", cx));
         rows.push(self.render_fonts(cx));
         rows.extend(TEXT.iter().map(|number| self.render_number(number, cx)));
-        rows.push(self.title("Window", cx));
-        rows.extend(WINDOW.iter().map(|number| self.render_number(number, cx)));
-        rows.extend(SWITCHES.iter().map(|switch| self.render_switch(switch, cx)));
         rows.push(self.title("Colors", cx));
         rows.extend(COLORS.iter().map(|color| self.render_color(color, cx)));
+        rows
+    }
+
+    pub(super) fn render_window(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![self.title("Behavior", cx)];
+        rows.extend(SWITCHES.iter().map(|switch| self.render_switch(switch, cx)));
+        rows.push(self.title("Size and opacity", cx));
+        rows.extend(WINDOW.iter().map(|number| self.render_number(number, cx)));
         rows
     }
 

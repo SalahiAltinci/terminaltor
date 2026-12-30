@@ -1,0 +1,255 @@
+//! The thread that moves bytes between a program and the emulator.
+
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    io::{self, ErrorKind, Read, Write},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::Instant,
+};
+
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, OnResize, WindowSize},
+    sync::FairMutex,
+    tty::{ChildEvent, EventedPty, EventedReadWrite, Pty},
+    vte::ansi::Processor,
+};
+use polling::{Event as Interest, Events, PollMode, Poller};
+
+use crate::{
+    image_protocol::{Part, Scanner},
+    images::{Images, Painter},
+};
+
+/// The key under which the emulator's `Pty` reports that its program ended.
+const CHILD: usize = 1;
+
+/// How much is read before the emulator gets it.
+const BUFFER: usize = 64 << 10;
+
+pub enum Message {
+    Input(Cow<'static, [u8]>),
+    Resize(WindowSize),
+    Stop,
+}
+
+#[derive(Clone)]
+pub struct Sender {
+    messages: mpsc::Sender<Message>,
+    poller: Arc<Poller>,
+}
+
+impl Sender {
+    /// Does nothing once the program has ended.
+    pub fn send(&self, message: Message) {
+        if self.messages.send(message).is_ok() {
+            let _ = self.poller.notify();
+        }
+    }
+}
+
+struct Reader<L: EventListener> {
+    term: Arc<FairMutex<Term<L>>>,
+    listener: L,
+    pty: Pty,
+    size: WindowSize,
+    poller: Arc<Poller>,
+    messages: Receiver<Message>,
+    /// Input that the program has not taken yet.
+    input: VecDeque<u8>,
+    parser: Processor,
+    scanner: Scanner,
+    painter: Painter,
+}
+
+pub fn spawn<L: EventListener + Clone + Send + 'static>(
+    term: Arc<FairMutex<Term<L>>>,
+    listener: L,
+    pty: Pty,
+    size: WindowSize,
+    images: Images,
+) -> io::Result<Sender> {
+    let (sender, messages) = mpsc::channel();
+    let poller = Arc::new(Poller::new()?);
+    let mut reader = Reader {
+        term,
+        listener,
+        pty,
+        size,
+        poller: poller.clone(),
+        messages,
+        input: VecDeque::new(),
+        parser: Processor::new(),
+        scanner: Scanner::default(),
+        painter: Painter::new(images),
+    };
+    thread::Builder::new()
+        .name("terminal".into())
+        .spawn(move || {
+            // An error means that the program is gone.
+            let _ = reader.run();
+            let _ = reader.pty.deregister(&reader.poller);
+        })?;
+    Ok(Sender {
+        messages: sender,
+        poller,
+    })
+}
+
+impl<L: EventListener> Reader<L> {
+    fn run(&mut self) -> io::Result<()> {
+        let mut interest = Interest::readable(0);
+        // SAFETY: `spawn` removes the pseudo terminal from the poller before it is dropped.
+        unsafe {
+            self.pty.register(&self.poller, interest, PollMode::Level)?;
+        }
+        let mut events = Events::new();
+        let mut buffer = vec![0; BUFFER];
+        loop {
+            // Programs can ask to show several changes at once, but not for how long.
+            let deadline = self.parser.sync_timeout().sync_timeout();
+            let timeout = deadline.map(|it| it.saturating_duration_since(Instant::now()));
+            events.clear();
+            match self.poller.wait(&mut events, timeout) {
+                Err(error) if error.kind() != ErrorKind::Interrupted => return Err(error),
+                _ => {}
+            }
+            if deadline.is_some_and(|it| it <= Instant::now()) {
+                self.parser.stop_sync(&mut *self.term.lock());
+                self.listener.send_event(Event::Wakeup);
+            }
+
+            while let Ok(message) = self.messages.try_recv() {
+                match message {
+                    Message::Input(bytes) => self.input.extend(bytes.iter()),
+                    Message::Resize(size) => {
+                        self.size = size;
+                        self.pty.on_resize(size);
+                    }
+                    Message::Stop => return Ok(()),
+                }
+            }
+
+            let ended = events.iter().any(|event| event.key == CHILD) && self.report_exit();
+            if ended
+                || events
+                    .iter()
+                    .any(|event| event.key != CHILD && event.readable)
+            {
+                self.read(&mut buffer, ended)?;
+            }
+            if ended {
+                self.term.lock().exit();
+                self.listener.send_event(Event::Wakeup);
+                return Ok(());
+            }
+
+            self.write()?;
+            if interest.writable == self.input.is_empty() {
+                interest.writable = !self.input.is_empty();
+                self.pty
+                    .reregister(&self.poller, interest, PollMode::Level)?;
+            }
+        }
+    }
+
+    fn report_exit(&mut self) -> bool {
+        let Some(ChildEvent::Exited(status)) = self.pty.next_child_event() else {
+            return false;
+        };
+        if let Some(status) = status {
+            self.listener.send_event(Event::ChildExit(status));
+        }
+        true
+    }
+
+    fn write(&mut self) -> io::Result<()> {
+        while !self.input.is_empty() {
+            match self.pty.writer().write(self.input.as_slices().0) {
+                Ok(0) => break,
+                Ok(count) => drop(self.input.drain(..count)),
+                Err(error) => match error.kind() {
+                    ErrorKind::WouldBlock => break,
+                    ErrorKind::Interrupted => {}
+                    _ => return Err(error),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what there is. The interface gets a turn after one full buffer, unless this
+    /// is the end and `everything` has to be read.
+    fn read(&mut self, buffer: &mut [u8], everything: bool) -> io::Result<()> {
+        let mut total = 0;
+        let mut shown = 0;
+        while total < buffer.len() || everything {
+            let length = match self.pty.reader().read(buffer) {
+                Ok(length) => length,
+                Err(error) => match error.kind() {
+                    ErrorKind::Interrupted => continue,
+                    ErrorKind::WouldBlock => 0,
+                    _ if everything => 0,
+                    _ => return Err(error),
+                },
+            };
+            if length == 0 {
+                break;
+            }
+            total += length;
+            shown += self.process(&buffer[..length]);
+        }
+        // Changes that are held back do not need a new frame.
+        if shown > self.parser.sync_bytes_count() {
+            self.listener.send_event(Event::Wakeup);
+        }
+        Ok(())
+    }
+
+    /// Returns how much of it was for the screen.
+    fn process(&mut self, mut output: &[u8]) -> usize {
+        let mut shown = 0;
+        while let Some(part) = self.scanner.next(&mut output) {
+            match part {
+                Part::Text(text) => {
+                    self.parser.advance(&mut *self.term.lock(), &text);
+                    shown += text.len();
+                }
+                Part::Kitty(command, data) => {
+                    let reply = self.painter.kitty(command, data, self.size, || {
+                        lock_for_picture(&self.term, &mut self.parser)
+                    });
+                    if let Some(reply) = reply {
+                        // The same way as the emulator's replies, so they stay in order.
+                        self.listener.send_event(Event::PtyWrite(reply));
+                    }
+                    shown += 1;
+                }
+                Part::Iterm(command) => {
+                    self.painter.iterm(command, self.size, || {
+                        lock_for_picture(&self.term, &mut self.parser)
+                    });
+                    shown += 1;
+                }
+            }
+        }
+        shown
+    }
+}
+
+/// The emulator, after everything that came before the picture.
+fn lock_for_picture<'a, L: EventListener>(
+    term: &'a FairMutex<Term<L>>,
+    parser: &mut Processor,
+) -> impl std::ops::DerefMut<Target = Term<L>> + 'a {
+    let mut term = term.lock();
+    if parser.sync_timeout().sync_timeout().is_some() {
+        parser.stop_sync(&mut *term);
+    }
+    term
+}

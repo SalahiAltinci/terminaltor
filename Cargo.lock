@@ -2513,7 +2513,6 @@ dependencies = [
  "qoi",
  "ravif",
  "rayon",
- "rgb",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -5016,6 +5015,8 @@ name = "terminaltor"
 version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
+ "flate2",
  "futures",
  "global-hotkey",
  "gpui",
@@ -5025,6 +5026,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "polling",
  "raw-window-handle",
  "regex",
  "serde",

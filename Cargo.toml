@@ -12,15 +12,19 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 alacritty_terminal = "0.26.0"
+base64 = "0.22"
+flate2 = "1"
 futures = "0.3.34"
 global-hotkey = "0.11.0"
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 # runtime_shaders: builds with only the Command Line Tools, without full Xcode.
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSColor", "NSEvent", "NSFont", "NSFontManager", "NSGraphicsContext", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSDate", "NSGeometry", "NSString"] }
+polling = "3"
 raw-window-handle = "0.6.2"
 regex = "1.13"
 serde = { version = "1", features = ["derive"] }
@@ -30,7 +34,6 @@ toml_edit = "0.25.22"
 [dev-dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "test-support"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
-image = "0.25"
 
 [profile.release]
 lto = "thin"

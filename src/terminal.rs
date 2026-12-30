@@ -15,7 +15,6 @@ use std::{
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
-    event_loop::{EventLoop, EventLoopSender, Msg},
     grid::Dimensions,
     sync::FairMutex,
     term::Config as TermConfig,
@@ -23,7 +22,11 @@ use alacritty_terminal::{
 };
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
-use crate::config::{self, TerminalConfig};
+use crate::{
+    config::{self, TerminalConfig},
+    images::Images,
+    reader::{self, Message, Sender},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GridSize {
@@ -72,7 +75,8 @@ impl EventListener for Listener {
 
 pub struct Terminal {
     pub term: Arc<FairMutex<Term<Listener>>>,
-    sender: EventLoopSender,
+    pub images: Images,
+    sender: Sender,
     size: GridSize,
     /// Our own handle to the pseudo terminal, to ask for its foreground process.
     pty: File,
@@ -105,13 +109,13 @@ impl Terminal {
         let listener = Listener(events);
         let term = Term::new(term_config(config), &size, listener.clone());
         let term = Arc::new(FairMutex::new(term));
-        let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
-        let sender = event_loop.channel();
-        event_loop.spawn();
+        let images = Images::default();
+        let sender = reader::spawn(term.clone(), listener, pty, size.into(), images.clone())?;
 
         Ok((
             Self {
                 term,
+                images,
                 sender,
                 size,
                 pty: handle,
@@ -129,8 +133,7 @@ impl Terminal {
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {
-            // Fails only after the shell has exited.
-            let _ = self.sender.send(Msg::Input(bytes));
+            self.sender.send(Message::Input(bytes));
         }
     }
 
@@ -142,7 +145,7 @@ impl Terminal {
         if self.size != size {
             self.size = size;
             self.term.lock().resize(size);
-            let _ = self.sender.send(Msg::Resize(size.into()));
+            self.sender.send(Message::Resize(size.into()));
         }
     }
 
@@ -168,7 +171,7 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.sender.send(Msg::Shutdown);
+        self.sender.send(Message::Stop);
     }
 }
 

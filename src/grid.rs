@@ -7,13 +7,20 @@ use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
     index::{Column, Line, Point},
-    term::{cell::Flags, point_to_viewport, search::Match},
+    term::{
+        cell::{Cell, Flags},
+        point_to_viewport,
+        search::Match,
+    },
     vte::ansi::CursorShape,
 };
 use regex::Regex;
 use std::sync::LazyLock;
 
-use crate::theme::{Theme, mix};
+use crate::{
+    images::Part,
+    theme::{Theme, mix},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Style {
@@ -68,8 +75,20 @@ pub struct Cursor {
     pub text: Option<Run>,
 }
 
+/// A rectangle of cells that shows a part of a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicturePart {
+    /// The first cell on the screen, and what it shows.
+    pub line: usize,
+    pub column: usize,
+    pub part: Part,
+    pub columns: usize,
+    pub lines: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Frame {
+    pub pictures: Vec<PicturePart>,
     pub fills: Vec<Fill>,
     pub blocks: Vec<Block>,
     pub runs: Vec<Run>,
@@ -85,6 +104,7 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme, matches: &[Matc
     let mut frame = Frame::default();
     let mut open_run: Option<Run> = None;
     let mut next_column = 0;
+    let empty = Cell::default();
     let mut matches = matches.iter().peekable();
     let searching = matches.peek().is_some();
 
@@ -96,7 +116,13 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme, matches: &[Matc
             continue;
         };
         let (line, column) = (point.line, point.column.0);
-        let cell = indexed.cell;
+        let cell = match Part::of(indexed.cell) {
+            Some(part) => {
+                add_picture(&mut frame.pictures, line, column, part);
+                &empty
+            }
+            None => indexed.cell,
+        };
 
         let (mut color, mut background) =
             theme.cell_colors(cell.fg, cell.bg, cell.flags, content.colors);
@@ -241,6 +267,7 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme, matches: &[Matc
             });
         }
     }
+    join_lines(&mut frame.pictures);
     frame.runs.extend(open_run);
     for run in &mut frame.runs {
         if run.style.underline.is_none() && !run.style.strikeout {
@@ -248,6 +275,46 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, theme: &Theme, matches: &[Matc
         }
     }
     frame
+}
+
+/// Adds a cell to the strip on its left, or starts a new one.
+fn add_picture(strips: &mut Vec<PicturePart>, line: usize, column: usize, part: Part) {
+    if let Some(strip) = strips.last_mut()
+        && strip.line == line
+        && strip.column + strip.columns == column
+        && strip.part.picture == part.picture
+        && strip.part.row == part.row
+        && strip.part.column + strip.columns == part.column
+    {
+        strip.columns += 1;
+        return;
+    }
+    strips.push(PicturePart {
+        line,
+        column,
+        part,
+        columns: 1,
+        lines: 1,
+    });
+}
+
+/// Joins strips that continue each other on the next line.
+fn join_lines(strips: &mut Vec<PicturePart>) {
+    let mut joined: Vec<PicturePart> = Vec::new();
+    for strip in strips.drain(..) {
+        let above = joined.iter_mut().rev().find(|above| {
+            above.line + above.lines == strip.line
+                && (above.column, above.columns) == (strip.column, strip.columns)
+                && above.part.picture == strip.part.picture
+                && above.part.column == strip.part.column
+                && above.part.row + above.lines == strip.part.row
+        });
+        match above {
+            Some(above) => above.lines += 1,
+            None => joined.push(strip),
+        }
+    }
+    *strips = joined;
 }
 
 fn cell_text(character: char, zerowidth: Option<&[char]>) -> String {
@@ -505,5 +572,26 @@ mod tests {
         assert_eq!(at(&declared, 0, 1).unwrap(), "https://example.com");
         let unsafe_link = term(40, "\x1b]8;;file:///bin/ls\x1b\\here\x1b]8;;\x1b\\");
         assert_eq!(at(&unsafe_link, 0, 1), None);
+    }
+
+    #[test]
+    fn neighboring_cells_of_a_picture_are_painted_together() {
+        let mut strips = Vec::new();
+        for (line, columns) in [(0, 2..5), (1, 2..5), (2, 2..4)] {
+            for column in columns {
+                let part = Part {
+                    picture: 1,
+                    column: column - 2,
+                    row: line,
+                };
+                add_picture(&mut strips, line, column, part);
+            }
+        }
+        join_lines(&mut strips);
+        let sizes: Vec<_> = strips
+            .iter()
+            .map(|it| (it.line, it.column, it.columns, it.lines))
+            .collect();
+        assert_eq!(sizes, [(0, 2, 3, 2), (2, 2, 2, 1)]);
     }
 }

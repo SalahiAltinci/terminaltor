@@ -180,6 +180,7 @@ fn main() {
 
     names_and_shortcuts(&mut driver);
     search(&mut driver);
+    pictures(&mut driver);
     appearance(&mut driver);
 
     // Closing a busy pane asks first, the second press closes it.
@@ -197,6 +198,8 @@ fn main() {
 
     // A shell that ends takes its pane along, the last pane takes the tab.
     driver.enter("exit");
+    // The tab on the right takes over, but the next checks need the first one.
+    driver.press("ctrl-shift-tab");
     driver.check(1, 1);
     driver.press("ctrl-d");
     driver.wait(500);
@@ -322,4 +325,43 @@ fn appearance(driver: &mut Driver) {
     assert_eq!(driver.setting("background"), "background = \"#fff8e7\"");
     driver.press("escape");
     driver.save("14-light");
+
+    driver.press("cmd-,");
+    driver.click(480.0, 27.0, 1);
+    driver.save("17-window");
+    let closes = |driver: &Driver| driver.setting("hide_on_focus_loss").contains("= true");
+    assert!(closes(driver));
+    driver.click(894.0, 97.0, 1);
+    assert!(!closes(driver));
+    driver.press("escape");
+}
+
+/// Shows a picture with both protocols.
+fn pictures(driver: &mut Driver) {
+    // A gradient in a circle, transparent around it.
+    let picture = image::RgbaImage::from_fn(320, 320, |x, y| {
+        let distance = (x as f32 - 160.0).hypot(y as f32 - 160.0);
+        let alpha = ((159.0 - distance).clamp(0.0, 1.0) * 255.0) as u8;
+        image::Rgba([(x * 255 / 320) as u8, (y * 255 / 320) as u8, 160, alpha])
+    });
+    let path = driver.folder.join("picture.png");
+    picture.save(&path).expect("the folder is writable");
+    let path = path.display();
+    driver.press("cmd-d");
+    driver.enter(&format!("PS1='> '; icon=$(base64 -i '{path}'); clear"));
+    driver.enter("printf '\\e]1337;File=inline=1;height=8:%s\\a iTerm2\\n' $icon");
+    // The kitty protocol takes the data in small pieces.
+    driver.enter(
+        "kitty() { local rest=$icon keys=a=T,f=100,q=2,$1; while (( $#rest )); do \
+         printf '\\e_G%s,m=%d;%s\\e\\\\' $keys $(( $#rest > 4096 )) $rest[1,4096]; \
+         rest=${rest:4096}; keys=q=2; done }",
+    );
+    driver.enter("kitty r=6; print ' kitty'; kitty c=8,r=3; print ' stretched'");
+    driver.save("15-pictures");
+    driver.enter("printf '\\e[3;5Htext on top\\e[20;1H'");
+    driver.enter("seq 1 12");
+    driver.save("16-scrolled-pictures");
+    driver.enter("exit");
+    // The tab on the right takes over, but the next checks need the first one.
+    driver.press("ctrl-shift-tab");
 }

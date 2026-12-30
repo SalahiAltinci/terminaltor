@@ -3,10 +3,13 @@
 pub mod config;
 pub mod grid;
 pub mod hotkey;
-pub mod input;
+mod image_protocol;
+mod images;
+mod input;
 pub mod keymap;
 pub mod panel;
 pub mod panes;
+mod reader;
 pub mod search;
 pub mod settings;
 pub mod settings_screen;

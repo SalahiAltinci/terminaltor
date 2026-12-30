@@ -1,4 +1,4 @@
-//! The settings screen, with a page for the shortcuts and one for the appearance.
+//! The settings screen, with pages for the shortcuts, the appearance and the window.
 //!
 //! It only decides what should change. The workspace writes the config file and turns the
 //! system-wide shortcuts off while a shortcut is recorded, because macOS would otherwise
@@ -37,6 +37,7 @@ enum Page {
     #[default]
     Shortcuts,
     Appearance,
+    Window,
 }
 
 #[derive(Default)]
@@ -166,6 +167,7 @@ impl SettingsScreen {
         let tabs = [
             ("Shortcuts", Page::Shortcuts),
             ("Appearance", Page::Appearance),
+            ("Window", Page::Window),
         ];
         let tabs = tabs.map(|(name, page)| {
             div()
@@ -238,6 +240,7 @@ impl Render for SettingsScreen {
         let rows = match self.page {
             Page::Shortcuts => self.render_shortcuts(cx),
             Page::Appearance => self.render_appearance(cx),
+            Page::Window => self.render_window(cx),
         };
 
         div()
@@ -263,6 +266,7 @@ impl Render for SettingsScreen {
                     .id(match self.page {
                         Page::Shortcuts => "shortcuts",
                         Page::Appearance => "appearance",
+                        Page::Window => "window",
                     })
                     .flex_1()
                     .min_h_0()
