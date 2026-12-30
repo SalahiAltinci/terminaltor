@@ -14,10 +14,11 @@ use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, RenderImage, ScrollEvent, ShapedLine, StrikethroughStyle, Subscription, Task,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point,
-    prelude::*, px, size,
+    IntoElement, KeyDownEvent, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, ShapedGlyph, ShapedGlyphs,
+    ShapedLine, ShapedRun, StrikethroughStyle, Subscription, Task, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
+    size,
 };
 
 use crate::{
@@ -653,8 +654,8 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Painted {
-        let cell = Settings::get(cx).cell_size(cx);
         let scale = window.scale_factor();
+        let cell = Settings::get(cx).cell_size(scale, cx);
         let snap = |value: Pixels| (value * scale).round() / scale;
         let geometry = Geometry {
             origin: point(
@@ -819,14 +820,46 @@ fn shape_run(
             color: Some(hsla(style.color)),
         }),
     };
-    // Lone symbols keep their own shape, everything else sticks to the grid.
-    let force_width = text.chars().nth(1).map(|_| cell_width);
-    window.text_system().shape_line(
+    let mut line = window.text_system().shape_line(
         text.to_string().into(),
         px(settings.font_size),
         &[run],
-        force_width,
-    )
+        None,
+    );
+    // Lone symbols keep their own shape, everything else sticks to the grid.
+    if text.chars().nth(1).is_some() {
+        *line = Arc::new(align_to_cells(&line, cell_width));
+    }
+    line
+}
+
+/// Puts each letter at the start of its cell. GPUI can do that as well, but it leaves
+/// letters that are up to one pixel off where they are. Without Retina that makes some of
+/// them sharp and others blurry.
+fn align_to_cells(line: &LineLayout, cell_width: Pixels) -> LineLayout {
+    let mut column = 0;
+    let mut letter = px(f32::NEG_INFINITY);
+    let mut cell = px(0.0);
+    let mut align = |glyph: &ShapedGlyph| {
+        let mut glyph = glyph.clone();
+        // An accent sits on its letter and does not take a cell.
+        if glyph.position.x > letter + cell_width / 2.0 {
+            letter = glyph.position.x;
+            cell = cell_width * column as f32;
+            column += 1;
+        }
+        glyph.position.x = cell + (glyph.position.x - letter);
+        glyph
+    };
+    let runs = line.runs.iter().map(|run| ShapedRun {
+        font_id: run.font_id,
+        glyphs: ShapedGlyphs::from_vec(run.glyphs.iter().map(&mut align).collect()),
+    });
+    LineLayout {
+        runs: runs.collect(),
+        width: cell_width * column as f32,
+        ..*line
+    }
 }
 
 fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -1095,4 +1128,40 @@ impl EntityInputHandler for TerminalView {
 
 fn utf16_length(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{FontId, GlyphId};
+
+    use super::*;
+
+    #[test]
+    fn letters_start_at_their_cells() {
+        // Letters 8.65 wide in cells of 9, with an accent on the third one.
+        let glyph = |index: usize, x: f32| ShapedGlyph {
+            id: GlyphId(1),
+            position: point(px(x), px(0.0)),
+            index,
+            is_emoji: false,
+        };
+        let glyphs = [(0, 0.0), (1, 8.65), (2, 17.3), (3, 18.3), (5, 25.95)];
+        let line = LineLayout {
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: ShapedGlyphs::from_vec(glyphs.map(|(index, x)| glyph(index, x)).into()),
+            }],
+            ..LineLayout::default()
+        };
+        let aligned = align_to_cells(&line, px(9.0));
+        let places: Vec<f32> = aligned.runs[0]
+            .glyphs
+            .iter()
+            .map(|glyph| f32::from(glyph.position.x))
+            .collect();
+        assert_eq!(places[..3], [0.0, 9.0, 18.0]);
+        assert!((places[3] - 19.0).abs() < 1e-3, "{places:?}");
+        assert_eq!(places[4], 27.0);
+        assert_eq!(aligned.width, px(36.0));
+    }
 }

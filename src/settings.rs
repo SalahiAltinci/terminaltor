@@ -13,7 +13,8 @@ pub struct Settings {
 
 impl Global for Settings {}
 
-/// Size of one character cell.
+/// Size of one character cell. The width is a whole number of pixels on the display, so
+/// every letter looks the same in each column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellSize {
     pub width: Pixels,
@@ -49,7 +50,8 @@ impl Settings {
         font
     }
 
-    pub fn cell_size(&self, cx: &App) -> CellSize {
+    /// `scale` is how many pixels of the display a point has.
+    pub fn cell_size(&self, scale: f32, cx: &App) -> CellSize {
         let text = cx.text_system();
         let size = px(self.font_size);
         let font = text.resolve_font(&self.font(false, false));
@@ -58,7 +60,7 @@ impl Settings {
             .map_or(size * 0.6, |advance| advance.width);
         let natural = text.ascent(font, size) + text.descent(font, size).abs();
         CellSize {
-            width: width.max(px(1.0)),
+            width: (width * scale).round().max(px(1.0)) / scale,
             height: (natural * self.config.font.line_height).ceil().max(px(1.0)),
         }
     }
