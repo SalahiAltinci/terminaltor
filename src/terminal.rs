@@ -379,9 +379,11 @@ mod tests {
             ..TerminalConfig::default()
         };
         let (_terminal, mut events) = Terminal::spawn(&config, None, SIZE, 1).unwrap();
-        wait_for(|| match events.try_recv() {
-            Ok(Event::Exit) => Some(()),
-            _ => None,
+        // All waiting events at once: such a program causes many.
+        wait_for(|| {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, Event::Exit))
+                .then_some(())
         });
     }
 
