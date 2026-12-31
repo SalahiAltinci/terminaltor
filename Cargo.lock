@@ -5017,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "terminaltor"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
