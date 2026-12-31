@@ -26,6 +26,7 @@ use polling::{Event as Interest, Events, PollMode, Poller};
 use crate::{
     image_protocol::{Part, Scanner},
     images::{Images, Painter},
+    osc_limit::{OscLimit, Piece},
 };
 
 /// The key under which the emulator's `Pty` reports that its program ended.
@@ -75,6 +76,7 @@ struct Reader<L: EventListener> {
     /// Input that the program has not taken yet.
     input: VecDeque<u8>,
     parser: Processor,
+    osc_limit: OscLimit,
     scanner: Scanner,
     painter: Painter,
 }
@@ -103,6 +105,7 @@ pub fn spawn<L: EventListener + Clone + Send + 'static>(
         messages,
         input: VecDeque::new(),
         parser: Processor::new(),
+        osc_limit: OscLimit::default(),
         scanner: Scanner::default(),
         painter: Painter::new(images),
     };
@@ -238,12 +241,12 @@ impl<L: EventListener> Reader<L> {
         while let Some(part) = self.scanner.next(&mut output) {
             match part {
                 Part::Text(text) => {
-                    self.parser.advance(&mut *self.term.lock(), &text);
+                    self.show(&text);
                     shown += text.len();
                 }
                 Part::Kitty(command, data) => {
                     let reply = self.painter.kitty(command, data, self.size, || {
-                        lock_for_picture(&self.term, &mut self.parser)
+                        lock_after_output(&self.term, &mut self.parser)
                     });
                     if let Some(reply) = reply {
                         // The same way as the emulator's replies, so they stay in order.
@@ -253,7 +256,7 @@ impl<L: EventListener> Reader<L> {
                 }
                 Part::Iterm(command) => {
                     self.painter.iterm(command, self.size, || {
-                        lock_for_picture(&self.term, &mut self.parser)
+                        lock_after_output(&self.term, &mut self.parser)
                     });
                     shown += 1;
                 }
@@ -261,10 +264,23 @@ impl<L: EventListener> Reader<L> {
         }
         shown
     }
+
+    fn show(&mut self, mut text: &[u8]) {
+        while let Some(piece) = self.osc_limit.next(&mut text) {
+            match piece {
+                Piece::Output(bytes) => self.parser.advance(&mut *self.term.lock(), bytes),
+                Piece::TooLong => {
+                    // The parser itself could only end the sequence by doing what it says.
+                    drop(lock_after_output(&self.term, &mut self.parser));
+                    self.parser = Processor::new();
+                }
+            }
+        }
+    }
 }
 
-/// The emulator, after everything that came before the picture.
-fn lock_for_picture<'a, L: EventListener>(
+/// The emulator, after everything that came before, also what it holds back.
+fn lock_after_output<'a, L: EventListener>(
     term: &'a FairMutex<Term<L>>,
     parser: &mut Processor,
 ) -> impl std::ops::DerefMut<Target = Term<L>> + 'a {
@@ -280,6 +296,7 @@ mod tests {
     use std::time::Duration;
 
     use alacritty_terminal::{
+        index::{Column, Line, Point},
         term::{Config, test::TermSize},
         tty,
     };
@@ -297,7 +314,8 @@ mod tests {
         }
     }
 
-    fn ends_as_failed(script: &str) -> bool {
+    /// Runs a script until its end. Returns the sender, the events and the first line.
+    fn run(script: &str) -> (Sender, Vec<Event>, String) {
         let size = WindowSize {
             num_lines: 4,
             num_cols: 20,
@@ -316,17 +334,40 @@ mod tests {
         let listener = Fragile(events);
         let term = Term::new(Config::default(), &TermSize::new(20, 4), listener.clone());
         let term = Arc::new(FairMutex::new(term));
-        let sender = spawn(term, listener, pty, size, Images::default()).unwrap();
-        while !matches!(
-            received.recv_timeout(Duration::from_secs(10)).unwrap(),
-            Event::Exit
-        ) {}
-        sender.has_failed()
+        let sender = spawn(term.clone(), listener, pty, size, Images::default()).unwrap();
+        let mut happened = Vec::new();
+        while !matches!(happened.last(), Some(Event::Exit)) {
+            happened.push(received.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        let term = term.lock();
+        let line = term.bounds_to_string(
+            Point::new(Line(0), Column(0)),
+            Point::new(Line(0), Column(19)),
+        );
+        (sender, happened, line)
     }
 
     #[test]
     fn a_mistake_in_the_emulator_ends_the_program() {
-        assert!(ends_as_failed("printf '\\a'; sleep 60"));
-        assert!(!ends_as_failed("true"));
+        assert!(run("printf '\\a'; sleep 60").0.has_failed());
+        assert!(!run("true").0.has_failed());
+    }
+
+    #[test]
+    fn a_title_that_is_too_long_is_left_out() {
+        let title = "head -c 1000000 /dev/zero | tr '\\0' x";
+        let (sender, events, line) = run(&format!(
+            "printf 'a\\033]2;'; {title}; printf '\\033\\\\b\\033]2;short\\007c'"
+        ));
+        assert!(!sender.has_failed());
+        assert_eq!(line, "abc");
+        let titles: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Title(title) => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, ["short"]);
     }
 }

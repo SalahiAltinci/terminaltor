@@ -27,11 +27,12 @@ use crate::{
     grid::{self, Cursor, Frame, Run, Style},
     images,
     input::{self, MouseAction},
+    links,
     search::{Go, Search},
     settings::{CellSize, Settings},
     terminal::{GridSize, Terminal},
     text_field::{FieldEvent, TextField},
-    theme::{self, hsla, mix},
+    theme::{self, QUIET, hsla, mix},
 };
 
 const PADDING_X: Pixels = px(8.0);
@@ -84,7 +85,10 @@ pub struct TerminalView {
     last_mouse_cell: Option<(usize, usize)>,
     scroll_remainder: Pixels,
     reported_focus: bool,
+    /// The address on the screen, of the link under the mouse. See `address_under_mouse`.
+    shown_address: Option<String>,
     search: Option<SearchBar>,
+    _focus_changes: Vec<Subscription>,
     _events: Option<Task<()>>,
     _resuming: Option<Task<()>>,
 }
@@ -107,7 +111,15 @@ struct Painted {
     cursor_text: Option<(Point<Pixels>, ShapedLine)>,
     composing: Option<(Point<Pixels>, ShapedLine)>,
     message: Option<ShapedLine>,
+    address: Option<PaintedAddress>,
     active: bool,
+}
+
+/// The address of a link, at the edge of the pane.
+struct PaintedAddress {
+    line: usize,
+    columns: usize,
+    parts: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
 impl TerminalView {
@@ -145,7 +157,9 @@ impl TerminalView {
             last_mouse_cell: None,
             scroll_remainder: px(0.0),
             reported_focus: false,
+            shown_address: None,
             search: None,
+            _focus_changes: Vec::new(),
             _events: None,
             _resuming: None,
         }
@@ -208,13 +222,34 @@ impl TerminalView {
         }
     }
 
-    /// Whether the user works in this pane: it is on screen and has the keyboard. Other than
-    /// `reported_focus` this is also right in hidden tabs, which are not laid out.
+    /// Whether the user works in this pane: it is on screen and has the keyboard.
     fn is_active(&self, window: &Window) -> bool {
         self.focus.is_focused(window) && window.is_window_active()
     }
 
-    fn start(&mut self, size: GridSize, window: &Window, cx: &mut Context<Self>) {
+    /// Tells the program whether the user works in it, if it wants to know.
+    fn report_focus(&mut self, window: &Window) {
+        let active = self.is_active(window);
+        if active == self.reported_focus {
+            return;
+        }
+        self.reported_focus = active;
+        if self.mode().contains(TermMode::FOCUS_IN_OUT)
+            && let Some(terminal) = self.terminal()
+        {
+            let report: &[u8] = if active { b"\x1b[I" } else { b"\x1b[O" };
+            terminal.write(report.to_vec());
+        }
+    }
+
+    fn start(&mut self, size: GridSize, window: &mut Window, cx: &mut Context<Self>) {
+        // The layout reports it as well, but there is none in a hidden tab or window.
+        self._focus_changes = vec![
+            cx.on_blur(&self.focus, window, |this, window, _| {
+                this.report_focus(window);
+            }),
+            cx.observe_window_activation(window, |this, window, _| this.report_focus(window)),
+        ];
         let directory = self.directory.clone();
         let mut config = Settings::get(cx).config.terminal.clone();
         let hint = self.conversation.as_ref().and_then(Conversation::hint);
@@ -595,10 +630,14 @@ impl TerminalView {
         let clicked = viewport_to_point(offset, GridPoint::new(line, Column(column)));
 
         if event.modifiers.platform {
-            let link = grid::link_at(&term, clicked);
+            let declared = links::declared(&term, clicked);
+            let in_text = links::in_text(&term, clicked);
             drop(term);
-            if let Some(link) = link {
-                cx.open_url(&link);
+            if declared.is_some() && declared != self.shown_address {
+                // The user has not seen this address yet. Now it appears.
+                cx.notify();
+            } else if let Some(address) = declared.or(in_text) {
+                cx.open_url(&address);
             }
             return;
         }
@@ -722,6 +761,57 @@ impl TerminalView {
         }
     }
 
+    /// The address that a program gave the text under the mouse. It is shown before a click,
+    /// because the text can say something else.
+    fn address_under_mouse(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<String> {
+        let mouse = window.mouse_position();
+        if self.selecting || !bounds.contains(&mouse) {
+            return None;
+        }
+        let (column, line, _) = self.cell_at(mouse)?;
+        let term = self.terminal()?.term.lock();
+        let offset = term.grid().display_offset();
+        let point = viewport_to_point(offset, GridPoint::new(line, Column(column)));
+        links::declared(&term, point)
+    }
+
+    /// Puts the address at the bottom, or at the top if the mouse is at the bottom.
+    fn layout_address(&self, window: &Window, settings: &Settings) -> Option<PaintedAddress> {
+        let address = self.shown_address.as_ref()?;
+        let (_, mouse_line, _) = self.cell_at(window.mouse_position())?;
+        let size = self.terminal()?.size();
+        let line = if mouse_line + 2 < size.lines {
+            size.lines - 1
+        } else {
+            0
+        };
+        let Geometry { origin, cell } = self.geometry;
+        let theme = &settings.theme;
+        let quiet = mix(theme.background, theme.foreground, QUIET);
+        let mut columns = 1;
+        let mut parts = Vec::new();
+        let texts = links::shorten(address, size.columns.saturating_sub(2));
+        for (text, color) in texts.iter().zip([quiet, theme.foreground, quiet]) {
+            let style = Style {
+                color,
+                bold: false,
+                italic: false,
+                underline: None,
+                strikeout: false,
+            };
+            parts.push((
+                origin + point(cell.width * columns as f32, cell.height * line as f32),
+                shape_run(text, style, cell.width, settings, window),
+            ));
+            columns += text.chars().count();
+        }
+        Some(PaintedAddress {
+            line,
+            columns: columns + 1,
+            parts,
+        })
+    }
+
     fn on_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let quoted: Vec<String> = paths
             .paths()
@@ -766,16 +856,9 @@ impl TerminalView {
             State::Failed(_) => {}
         }
 
-        let active = self.is_active(window);
-        if active != self.reported_focus {
-            self.reported_focus = active;
-            if self.mode().contains(TermMode::FOCUS_IN_OUT)
-                && let Some(terminal) = self.terminal()
-            {
-                let report: &[u8] = if active { b"\x1b[I" } else { b"\x1b[O" };
-                terminal.write(report.to_vec());
-            }
-        }
+        self.report_focus(window);
+        let active = self.reported_focus;
+        self.shown_address = self.address_under_mouse(bounds, window);
 
         let settings = Settings::get(cx);
         let frame = match &self.state {
@@ -861,6 +944,7 @@ impl TerminalView {
             State::Failed(message) => Some(shape_run(message, plain, cell.width, settings, window)),
             _ => None,
         };
+        let address = self.layout_address(window, settings);
         Painted {
             frame,
             geometry,
@@ -869,6 +953,7 @@ impl TerminalView {
             cursor_text,
             composing,
             message,
+            address,
             active,
         }
     }
@@ -978,6 +1063,7 @@ fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         cursor_text,
         composing,
         message,
+        address,
         active,
     } = painted;
     let Geometry { origin, cell } = geometry;
@@ -1079,6 +1165,16 @@ fn paint(painted: Painted, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         window.paint_quad(fill(covered, background));
         paint_text((position, line), window, cx);
     }
+    if let Some(address) = address {
+        let theme = &Settings::get(cx).theme;
+        let (background, line) = (hsla(theme.background), hsla(theme.foreground).opacity(0.2));
+        let covered = area(address.line, 0.0, address.columns as f32, 0.0, 1.0);
+        window.paint_quad(fill(covered, background));
+        window.paint_quad(outline(covered, line, Default::default()));
+        for part in address.parts {
+            paint_text(part, window, cx);
+        }
+    }
     if let Some(line) = message {
         paint_text(
             (point(bounds.left() + PADDING_X, origin.y), line),
@@ -1110,6 +1206,12 @@ impl Render for TerminalView {
                                 && (view.selecting || bounds.contains(&event.position))
                             {
                                 view.on_mouse_move(event, window, cx);
+                            }
+                            // Also after it left the pane.
+                            if phase == DispatchPhase::Bubble
+                                && view.address_under_mouse(bounds, window) != view.shown_address
+                            {
+                                cx.notify();
                             }
                         });
                     }
@@ -1241,7 +1343,7 @@ fn utf16_length(text: &str) -> usize {
 mod tests {
     use std::{thread, time::Instant};
 
-    use gpui::{FontId, GlyphId, TestAppContext, VisualTestContext};
+    use gpui::{Empty, FontId, GlyphId, Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::config::Config;
@@ -1251,16 +1353,37 @@ mod tests {
         printf '\033]52;c;%s\a\033]2;%s\a' $(printf %s $line | base64) $line
     done";
 
+    /// Makes each report about the focus its title.
+    const LISTENS: &str = r"stty raw -echo
+    printf '\033[?1004h\033]2;ready\a'
+    while key=$(dd bs=3 count=1 2>/dev/null) && test -n $key; do
+        printf '\033]2;%s\a' ${key#?}
+    done";
+
+    /// Shows a link with a text that looks like another address.
+    const LINKS: &str = r"printf '\033]8;;https://example.org/real\033\\https://example.com'
+    printf '\033]8;;\033\\\033]2;ready\a'
+    read -r line";
+
     /// A pane that has the keyboard, with a program that copies what it is sent.
     fn copying_pane(
         cx: &mut TestAppContext,
         programs_can_copy: bool,
     ) -> (Entity<TerminalView>, &mut VisualTestContext) {
+        pane(cx, COPIES, programs_can_copy)
+    }
+
+    /// A pane that has the keyboard.
+    fn pane<'a>(
+        cx: &'a mut TestAppContext,
+        script: &str,
+        programs_can_copy: bool,
+    ) -> (Entity<TerminalView>, &'a mut VisualTestContext) {
         // The output of the program comes from another thread.
         cx.executor().allow_parking();
         let mut config = Config::default();
         config.terminal.programs_can_copy = programs_can_copy;
-        config.terminal.shell = ["/bin/sh", "-c", COPIES].map(String::from).to_vec();
+        config.terminal.shell = ["/bin/sh", "-c", script].map(String::from).to_vec();
         cx.set_global(Settings::new(config));
         let (view, cx) = cx.add_window_view(|_, cx| TerminalView::new(1, None, None, cx));
         cx.update(|window, _| window.activate_window());
@@ -1280,14 +1403,75 @@ mod tests {
             let line = format!("{word}\n");
             view.terminal().expect("it runs").write(line.into_bytes());
         });
+        wait_for_title(view, word, cx);
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    fn wait_for_title(view: &Entity<TerminalView>, title: &str, cx: &mut VisualTestContext) {
         let start = Instant::now();
-        while view.update(cx, |view, _| view.title.as_deref() != Some(word)) {
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        cx.run_until_parked();
+        while view.update(cx, |view, _| view.title.as_deref() != Some(title)) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {title}");
             thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
-        let item = cx.read_from_clipboard();
-        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn programs_know_when_their_tab_is_hidden(cx: &mut TestAppContext) {
+        let (view, cx) = pane(cx, LISTENS, true);
+        wait_for_title(&view, "ready", cx);
+        let focus = view.read_with(cx, |view, _| view.focus.clone());
+        // Another tab, so this pane is not laid out any more.
+        cx.update(|window, cx| {
+            window.focus(&cx.focus_handle(), cx);
+            window.replace_root(cx, |_, _| Empty);
+        });
+        wait_for_title(&view, "[O", cx);
+        cx.update(|window, cx| {
+            window.focus(&focus, cx);
+            let view = view.clone();
+            window.replace_root(cx, |_, _| Shows(view));
+        });
+        wait_for_title(&view, "[I", cx);
+        cx.deactivate_window();
+        wait_for_title(&view, "[O", cx);
+    }
+
+    struct Shows(Entity<TerminalView>);
+    impl Render for Shows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_opens_only_after_its_address_was_shown(cx: &mut TestAppContext) {
+        let (view, cx) = pane(cx, LINKS, true);
+        wait_for_title(&view, "ready", cx);
+        let at = |column: f32, line: f32, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let Geometry { origin, cell } = view.geometry;
+                origin + point(cell.width * (column + 0.5), cell.height * (line + 0.5))
+            })
+        };
+        let shown =
+            |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.shown_address.clone());
+        let (link, elsewhere) = (at(3.0, 0.0, cx), at(3.0, 2.0, cx));
+        let real = Some("https://example.org/real".to_string());
+
+        cx.simulate_mouse_move(link, None, Modifiers::none());
+        assert_eq!(shown(cx), real);
+        cx.simulate_mouse_move(elsewhere, None, Modifiers::none());
+        assert_eq!(shown(cx), None);
+
+        // The mouse was not there before the click.
+        cx.simulate_click(link, Modifiers::command());
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(shown(cx), real);
+        cx.simulate_click(link, Modifiers::command());
+        assert_eq!(cx.opened_url(), real);
     }
 
     #[gpui::test]
@@ -1313,7 +1497,7 @@ mod tests {
         // In another tab, which means that this pane is not even laid out.
         cx.update(|window, cx| {
             window.focus(&elsewhere, cx);
-            window.replace_root(cx, |_, _| gpui::Empty);
+            window.replace_root(cx, |_, _| Empty);
         });
         assert_eq!(clipboard_after(&view, "six", cx), "five");
     }

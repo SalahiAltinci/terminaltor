@@ -105,6 +105,8 @@ The Appearance page lists the fonts on your Mac whose characters all have the sa
 
 Programs in the pane you are typing in can copy to the clipboard, for example Vim on a server. Those in other panes and tabs cannot, and no program can read the clipboard. To not let any program copy, turn off *Let programs copy to the clipboard* on the Window page.
 
+A program can give its text a link, and the text can say something else than the address. So the real address appears at the edge of the pane while the mouse is over such a link, and Cmd+click only opens an address that was shown.
+
 Everything is saved in `~/.config/terminaltor/config.toml`, together with a few settings that are only there, such as the shell. [The default file](assets/default_config.toml) explains each of them. Changes apply when you save the file. The tabs are in `~/.local/state/terminaltor/session.toml`. To always start with one new tab, turn off *Open the tabs from last time when it starts* on the Window page.
 
 ### Conversations with AI agents
@@ -136,6 +138,8 @@ cargo run --example screenshot -- readme               # takes the pictures abov
 | `grid.rs` | From terminal cells to rectangles and text |
 | `terminal.rs`, `reader.rs` | The shell, its pseudo terminal and the thread that reads from it |
 | `images.rs`, `image_protocol.rs` | Pictures: finding them in the output, keeping them and placing them on the grid |
+| `links.rs` | Links in the output, and how their addresses are shown |
+| `osc_limit.rs` | Leaves out titles, links and copies that are too long |
 | `search.rs` | Search in the scrollback |
 | `session.rs` | The tabs, saved for the next start |
 | `agents.rs`, `process.rs` | Conversations with AI agents, and what macOS tells about a process |

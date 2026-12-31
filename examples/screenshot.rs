@@ -14,8 +14,8 @@ use std::{
 };
 
 use gpui::{
-    AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent,
-    VisualTestAppContext, WindowHandle, point, px, size,
+    AnyWindowHandle, AppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ScrollDelta, ScrollEvent, VisualTestAppContext, WindowHandle, point, px, size,
 };
 use terminaltor::{
     config::{self, Config},
@@ -77,6 +77,17 @@ impl Driver {
             modifiers: Modifiers::none(),
             click_count,
             first_mouse: false,
+        };
+        self.cx.simulate_event(window, event);
+        self.wait(100);
+    }
+
+    fn hover(&mut self, x: f32, y: f32) {
+        let window = self.any();
+        let event = MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: None,
+            modifiers: Modifiers::none(),
         };
         self.cx.simulate_event(window, event);
         self.wait(100);
@@ -334,6 +345,7 @@ fn check_everything(mut driver: Driver) {
     names_and_shortcuts(&mut driver);
     search(&mut driver);
     pictures(&mut driver);
+    links(&mut driver);
     appearance(&mut driver);
 
     // Closing a busy pane asks first, the second press closes it.
@@ -637,6 +649,34 @@ fn appearance(driver: &mut Driver) {
 }
 
 /// Shows a picture with both protocols.
+/// The address of a link appears at the edge, because the text can say something else.
+fn links(driver: &mut Driver) {
+    // The shortcut for a new tab, see `search`.
+    driver.press("cmd-d");
+    driver.enter("PS1='> '; link() { printf '\\e]8;;%s\\e\\\\%s\\e]8;;\\e\\\\\\n' $1 $2 }");
+    let address = "https://bank.com@login.example.org/a/page?with=more";
+    let picture = |driver: &mut Driver| {
+        let window = driver.any();
+        let image = driver.cx.capture_screenshot(window);
+        image.expect("the window renders")
+    };
+    for (command, y, name) in [
+        ("clear; seq 1 5", 94.0, "24-link"),
+        ("clear; seq 1 40", 494.0, "25-link-at-the-bottom"),
+    ] {
+        driver.enter(&format!("{command}; link '{address}' https://bank.com"));
+        driver.hover(600.0, y);
+        let before = picture(driver);
+        driver.hover(60.0, y);
+        assert!(before != picture(driver), "no address of a link");
+        driver.save(name);
+        driver.hover(600.0, y);
+        assert!(before == picture(driver), "the address stays");
+    }
+    driver.press("cmd-w");
+    driver.press("cmd-1");
+}
+
 fn pictures(driver: &mut Driver) {
     // A gradient in a circle, transparent around it.
     let picture = image::RgbaImage::from_fn(320, 320, |x, y| {

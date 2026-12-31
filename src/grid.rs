@@ -6,7 +6,6 @@ use alacritty_terminal::{
     Term,
     event::EventListener,
     grid::Dimensions,
-    index::{Column, Line, Point},
     term::{
         cell::{Cell, Flags},
         point_to_viewport,
@@ -14,8 +13,6 @@ use alacritty_terminal::{
     },
     vte::ansi::CursorShape,
 };
-use regex::Regex;
-use std::sync::LazyLock;
 
 use crate::{
     images::Part,
@@ -363,83 +360,12 @@ fn block_element(character: char) -> Option<(Vec<[f32; 4]>, f32)> {
     Some((vec![area], 1.0))
 }
 
-static URL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:https?://|mailto:)[^\s<>"'`{}|\\^\u{2500}-\u{257f}]+"#).expect("valid pattern")
-});
-
-/// The link at a cell: one the program declared, or an address in the text.
-pub fn link_at<T: EventListener>(term: &Term<T>, point: Point) -> Option<String> {
-    let grid = term.grid();
-    if let Some(link) = grid[point].hyperlink() {
-        return is_safe_link(link.uri()).then(|| link.uri().to_string());
-    }
-
-    // Follow long addresses across wrapped lines.
-    let wraps = |line: Line| {
-        grid[line][term.last_column()]
-            .flags
-            .contains(Flags::WRAPLINE)
-    };
-    let mut first = point.line;
-    while first > term.topmost_line() && wraps(first - 1) {
-        first -= 1;
-    }
-    let mut last = point.line;
-    while last < term.bottommost_line() && wraps(last) {
-        last += 1;
-    }
-
-    let mut text = String::new();
-    let mut clicked = 0;
-    let mut line = first;
-    while line <= last {
-        for column in 0..term.columns() {
-            if line == point.line && column == point.column.0 {
-                clicked = text.len();
-            }
-            text.push(grid[line][Column(column)].c);
-        }
-        line += 1;
-    }
-    URL.find_iter(&text).find_map(|found| {
-        let url = trim_url(found.as_str());
-        (found.start()..found.start() + url.len())
-            .contains(&clicked)
-            .then(|| url.to_string())
-    })
-}
-
-/// Drops punctuation that belongs to the sentence around an address.
-fn trim_url(mut url: &str) -> &str {
-    loop {
-        let unbalanced = |open: char, close: char| {
-            url.ends_with(close) && url.matches(close).count() > url.matches(open).count()
-        };
-        if url.ends_with(['.', ',', ';', ':', '!', '?', '*', '_'])
-            || unbalanced('(', ')')
-            || unbalanced('[', ']')
-        {
-            url = &url[..url.len() - 1];
-        } else {
-            return url;
-        }
-    }
-}
-
-/// Programs can put any address in a link, so only open the harmless kinds.
-fn is_safe_link(uri: &str) -> bool {
-    ["http://", "https://", "mailto:"].iter().any(|scheme| {
-        uri.get(..scheme.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use alacritty_terminal::{
         event::VoidListener,
         grid::Scroll,
-        index::Side,
+        index::{Column, Line, Point, Side},
         selection::{Selection, SelectionType},
         term::{Config, test::TermSize},
         vte::ansi::Processor,
@@ -565,25 +491,6 @@ mod tests {
         assert_eq!(block_element('▏').unwrap().0, [[0.0, 0.0, 0.125, 1.0]]);
         assert_eq!(block_element('▘').unwrap().0, [[0.0, 0.0, 0.5, 0.5]]);
         assert_eq!(block_element('─'), None);
-    }
-
-    #[test]
-    fn finds_links() {
-        let at = |term: &Term<VoidListener>, line, column| {
-            link_at(term, Point::new(Line(line), Column(column)))
-        };
-        let plain = term(40, "see (https://example.com/a_(b)). ok");
-        assert_eq!(at(&plain, 0, 10).unwrap(), "https://example.com/a_(b)");
-        assert_eq!(at(&plain, 0, 1), None);
-        assert_eq!(at(&plain, 0, 33), None);
-
-        let wrapped = term(12, "https://example.com/path");
-        assert_eq!(at(&wrapped, 1, 3).unwrap(), "https://example.com/path");
-
-        let declared = term(40, "\x1b]8;;https://example.com\x1b\\here\x1b]8;;\x1b\\");
-        assert_eq!(at(&declared, 0, 1).unwrap(), "https://example.com");
-        let unsafe_link = term(40, "\x1b]8;;file:///bin/ls\x1b\\here\x1b]8;;\x1b\\");
-        assert_eq!(at(&unsafe_link, 0, 1), None);
     }
 
     #[test]
