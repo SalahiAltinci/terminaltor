@@ -144,6 +144,8 @@ cargo run --example screenshot -- readme               # takes the pictures abov
 | `panel.rs`, `hotkey.rs` | The native window and the system-wide shortcut |
 | `panes.rs`, `keymap.rs`, `config.rs`, `theme.rs`, `fonts.rs` | Split layout, shortcuts, settings, colors, fonts |
 
+After a change to `Cargo.lock`, run `scripts/licenses.py` to update the notices in the app.
+
 ## License
 
-[MIT](LICENSE)
+Terminaltor is under the [MIT license](LICENSE). The libraries in it have licenses of their own, which are in [assets/Licenses.txt](assets/Licenses.txt) and inside the app. One of them, `option-ext`, is under the Mozilla Public License 2.0. Its source code is on [crates.io](https://crates.io/crates/option-ext).

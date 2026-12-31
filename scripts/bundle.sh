@@ -14,7 +14,7 @@ app=dist/Terminaltor.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/release/terminaltor" "$app/Contents/MacOS/"
-cp assets/AppIcon.icns "$app/Contents/Resources/"
+cp assets/AppIcon.icns assets/Licenses.txt "$app/Contents/Resources/"
 sed "s/__VERSION__/$version/" assets/Info.plist > "$app/Contents/Info.plist"
 if [[ -n "${SIGN_AS:-}" ]]; then
     codesign --force --options runtime --timestamp \
