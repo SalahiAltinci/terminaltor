@@ -93,6 +93,7 @@ For another shortcut, press Cmd+, in Terminaltor, click the first shortcut and p
 | Cmd+G, Cmd+Shift+G | Next match below, next match above |
 | Cmd+K | Clear |
 | Cmd+= and Cmd+-, Cmd+0 | Text size |
+| Cmd+Left, Cmd+Right | Start and end of the line, also in Vim and Neovim |
 | Cmd+click | Open a link |
 | Cmd+, | Settings |
 | Cmd+Q | Quit |

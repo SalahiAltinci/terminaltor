@@ -565,7 +565,10 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let option_as_meta = Settings::get(cx).config.terminal.option_as_meta;
-        if let Some(bytes) = input::encode_key(&event.keystroke, self.mode(), option_as_meta) {
+        let for_vim = input::line_key_for_vim(&event.keystroke)
+            .filter(|_| self.terminal().is_some_and(Terminal::runs_vim));
+        let keystroke = for_vim.as_ref().unwrap_or(&event.keystroke);
+        if let Some(bytes) = input::encode_key(keystroke, self.mode(), option_as_meta) {
             self.send(bytes, cx);
             cx.stop_propagation();
         }
@@ -1355,7 +1358,7 @@ mod tests {
 
     /// Makes each report about the focus its title.
     const LISTENS: &str = r"stty raw -echo
-    printf '\033[?1004h\033]2;ready\a'
+    printf '\033[?1004h'
     while key=$(dd bs=3 count=1 2>/dev/null) && test -n $key; do
         printf '\033]2;%s\a' ${key#?}
     done";
@@ -1409,19 +1412,44 @@ mod tests {
     }
 
     fn wait_for_title(view: &Entity<TerminalView>, title: &str, cx: &mut VisualTestContext) {
+        wait_for(view, title, cx, |view| view.title.as_deref() == Some(title));
+    }
+
+    fn wait_for(
+        view: &Entity<TerminalView>,
+        what: &str,
+        cx: &mut VisualTestContext,
+        check: impl Fn(&TerminalView) -> bool,
+    ) {
         let start = Instant::now();
         cx.run_until_parked();
-        while view.update(cx, |view, _| view.title.as_deref() != Some(title)) {
-            assert!(start.elapsed() < Duration::from_secs(10), "no {title}");
+        while !view.read_with(cx, |view, _| check(view)) {
+            let title = view.read_with(cx, |view, _| view.title.clone());
+            let waited = start.elapsed();
+            assert!(waited < Duration::from_secs(10), "{title:?}, not {what}");
             thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
     }
 
     #[gpui::test]
+    fn cmd_and_an_arrow_move_the_cursor_in_vim(cx: &mut TestAppContext) {
+        let script = "/usr/bin/vim -n -u NONE -c 'call setline(1, \"version 41\")' \\
+            -c 'set title titlestring=%{getline(1)}@%c' -c 'normal $'";
+        let (view, cx) = pane(cx, script, true);
+        wait_for_title(&view, "version 41@10", cx);
+        cx.simulate_keystrokes("cmd-left");
+        wait_for_title(&view, "version 41@1", cx);
+        cx.simulate_keystrokes("cmd-right");
+        wait_for_title(&view, "version 41@10", cx);
+    }
+
+    #[gpui::test]
     fn programs_know_when_their_tab_is_hidden(cx: &mut TestAppContext) {
         let (view, cx) = pane(cx, LISTENS, true);
-        wait_for_title(&view, "ready", cx);
+        wait_for(&view, "listening", cx, |view| {
+            view.reported_focus && view.mode().contains(TermMode::FOCUS_IN_OUT)
+        });
         let focus = view.read_with(cx, |view, _| view.focus.clone());
         // Another tab, so this pane is not laid out any more.
         cx.update(|window, cx| {

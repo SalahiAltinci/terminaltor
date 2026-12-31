@@ -88,6 +88,20 @@ pub fn encode_key(keystroke: &Keystroke, mode: TermMode, option_as_meta: bool) -
     None
 }
 
+/// Cmd+Left and Cmd+Right as Vim knows them. The keys that shells understand change the
+/// number under the cursor and scroll there.
+pub fn line_key_for_vim(keystroke: &Keystroke) -> Option<Keystroke> {
+    let key = match keystroke.key.as_str() {
+        "left" => "home",
+        "right" => "end",
+        _ => return None,
+    };
+    keystroke.modifiers.platform.then(|| Keystroke {
+        key: key.into(),
+        ..Keystroke::default()
+    })
+}
+
 fn encode_function_key(
     key: &str,
     modifiers: Modifiers,
@@ -324,6 +338,20 @@ mod tests {
         assert_eq!(press("alt-left", LEGACY).unwrap(), "\x1bb");
         assert_eq!(press("alt-left", KITTY).unwrap(), "\x1b[1;3D");
         assert_eq!(press("cmd-left", LEGACY).unwrap(), "\x01");
+    }
+
+    #[test]
+    fn line_keys_for_vim() {
+        let press = |keystroke, mode| {
+            let key = line_key_for_vim(&Keystroke::parse(keystroke).unwrap())?;
+            Some(String::from_utf8(encode_key(&key, mode, false)?).unwrap())
+        };
+        assert_eq!(press("cmd-left", LEGACY).unwrap(), "\x1b[H");
+        assert_eq!(press("cmd-right", KITTY).unwrap(), "\x1b[F");
+        assert_eq!(press("cmd-left", TermMode::APP_CURSOR).unwrap(), "\x1bOH");
+        for key in ["left", "alt-right", "cmd-up", "cmd-backspace"] {
+            assert_eq!(press(key, LEGACY), None, "{key}");
+        }
     }
 
     #[test]

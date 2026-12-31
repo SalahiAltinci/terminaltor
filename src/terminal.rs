@@ -24,6 +24,9 @@ use crate::{
     reader::{self, Message, Sender},
 };
 
+/// The names under which Vim and Neovim run. Links such as `view` lead to these.
+const VIM: [&str; 3] = ["vim", "nvim", "Vim"];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GridSize {
     pub columns: usize,
@@ -174,6 +177,16 @@ impl Terminal {
         (!is_shell).then_some(info.name)
     }
 
+    /// Whether the keys go to Vim or Neovim, also when another program such as git opened it.
+    pub fn runs_vim(&self) -> bool {
+        self.foreground_process().is_some_and(|group| {
+            process::members(group)
+                .into_iter()
+                .filter_map(process::info)
+                .any(|process| VIM.contains(&process.name.as_str()))
+        })
+    }
+
     /// The conversation with an AI agent that is open in the shell.
     pub fn conversation(&self) -> Option<Conversation> {
         self.running_program()?;
@@ -301,6 +314,20 @@ mod tests {
                 .contains("günaydın Terminaltor")
                 .then_some(())
         });
+    }
+
+    #[test]
+    fn notices_vim() {
+        let vim = "/usr/bin/vim -n -u NONE -c 'call setline(1, \"open\")'";
+        // Like git, the second one waits for the editor that it opened.
+        for script in [format!("exec {vim}"), format!("{vim}; true")] {
+            let terminal = shell(&script);
+            wait_for(|| screen(&terminal).contains("open").then_some(()));
+            assert!(terminal.runs_vim(), "{script}");
+        }
+        let terminal = shell("echo vim; sleep 5");
+        wait_for(|| screen(&terminal).contains("vim").then_some(()));
+        assert!(!terminal.runs_vim());
     }
 
     #[test]

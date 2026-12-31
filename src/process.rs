@@ -38,6 +38,22 @@ pub fn info(process: c_int) -> Option<Process> {
     })
 }
 
+/// The processes that work together with the one that leads `group`, and that one itself.
+pub fn members(group: c_int) -> Vec<c_int> {
+    // More than one line of commands has. Those that do not fit are left out.
+    let mut members = [0; 64];
+    // SAFETY: the buffer is as long as the size says, and writable.
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            group,
+            members.as_mut_ptr().cast(),
+            mem::size_of_val(&members) as c_int,
+        )
+    };
+    let count = usize::try_from(count).unwrap_or(0).min(members.len());
+    members[..count].to_vec()
+}
+
 pub fn directory(process: c_int) -> Option<PathBuf> {
     let info: libc::proc_vnodepathinfo = query(process, libc::PROC_PIDVNODEPATHINFO)?;
     // SAFETY: `vip_path` is a zero-terminated path of at most MAXPATHLEN bytes.
