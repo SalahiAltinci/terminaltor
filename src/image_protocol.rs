@@ -2,12 +2,14 @@
 //! protocol of kitty and the inline images of iTerm2.
 //!
 //! The emulator knows neither, so their escape sequences are taken out of the output
-//! before it gets there.
+//! before it gets there. The same is done with a question that it would not answer.
 
 use std::{borrow::Cow, mem};
 
 const KITTY: &[u8] = b"\x1b_G";
 const ITERM: &[u8] = b"\x1b]1337;";
+/// The whole question for the text attributes.
+const ATTRIBUTES: &[u8] = b"\x1bP$qm\x1b\\";
 
 const BELL: u8 = 0x07;
 const CANCEL: u8 = 0x18;
@@ -24,6 +26,8 @@ pub enum Part<'a> {
     /// A command and its base64 data.
     Kitty(Kitty, Vec<u8>),
     Iterm(Iterm),
+    /// The program asks which text attributes are set.
+    Attributes,
 }
 
 #[derive(Default)]
@@ -33,7 +37,7 @@ pub struct Scanner(State);
 enum State {
     #[default]
     Text,
-    /// The start of an escape sequence that may still become a picture.
+    /// The start of an escape sequence that may still become a picture or the question.
     Start(Vec<u8>),
     Picture {
         kitty: bool,
@@ -44,8 +48,8 @@ enum State {
     },
 }
 
-fn may_become_picture(start: &[u8]) -> bool {
-    [KITTY, ITERM]
+fn is_wanted(start: &[u8]) -> bool {
+    [KITTY, ITERM, ATTRIBUTES]
         .iter()
         .any(|marker| marker.starts_with(start) || start.starts_with(marker))
 }
@@ -56,8 +60,8 @@ impl Scanner {
         while !input.is_empty() {
             match &mut self.0 {
                 State::Text => {
-                    let start = (0..input.len())
-                        .find(|&at| input[at] == ESCAPE && may_become_picture(&input[at..]));
+                    let start =
+                        (0..input.len()).find(|&at| input[at] == ESCAPE && is_wanted(&input[at..]));
                     let (text, rest) = input.split_at(start.unwrap_or(input.len()));
                     *input = rest;
                     if start.is_some() {
@@ -76,7 +80,11 @@ impl Scanner {
                             too_long: false,
                             ending: false,
                         };
-                    } else if !may_become_picture(held) {
+                    } else if held == ATTRIBUTES {
+                        self.0 = State::Text;
+                        *input = &input[1..];
+                        return Some(Part::Attributes);
+                    } else if !is_wanted(held) {
                         // The last byte is looked at again: it may start the next sequence.
                         held.pop();
                         let text = mem::take(held);
@@ -340,6 +348,7 @@ mod tests {
                     (_, Part::Text(text)) => parts.push(Part::Text(text.into_owned().into())),
                     (_, Part::Kitty(command, data)) => parts.push(Part::Kitty(command, data)),
                     (_, Part::Iterm(command)) => parts.push(Part::Iterm(command)),
+                    (_, Part::Attributes) => parts.push(Part::Attributes),
                 }
             }
         }
@@ -348,6 +357,26 @@ mod tests {
 
     fn text(text: &'static str) -> Part<'static> {
         Part::Text(text.as_bytes().into())
+    }
+
+    #[test]
+    fn finds_the_question_for_the_attributes() {
+        // Other questions are for the emulator, also one that was stopped at its end.
+        let output =
+            b"a\x1b[4:3m\x1bP$qm\x1b\\b\x1bP$q q\x1b\\\x1bP$qm\x1b\x1bP$qm\x1b\\\x1bP$qm\x1b[1mc";
+        let whole = [
+            text("a\x1b[4:3m"),
+            Part::Attributes,
+            text("b\x1bP$q q\x1b\\\x1bP$qm\x1b"),
+            Part::Attributes,
+            text("\x1bP$qm\x1b[1mc"),
+        ];
+        for at in 0..output.len() {
+            let (first, second) = output.split_at(at);
+            assert_eq!(scan(&[first, second]), whole, "cut at {at}");
+        }
+        let bytes: Vec<&[u8]> = output.chunks(1).collect();
+        assert_eq!(scan(&bytes), whole);
     }
 
     #[test]

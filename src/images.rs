@@ -889,6 +889,7 @@ mod tests {
                     image_protocol::Part::Iterm(command) => {
                         self.painter.iterm(command, SIZE, lock);
                     }
+                    image_protocol::Part::Attributes => {}
                 }
             }
             replies

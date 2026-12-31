@@ -24,6 +24,7 @@ use alacritty_terminal::{
 use polling::{Event as Interest, Events, PollMode, Poller};
 
 use crate::{
+    attributes,
     image_protocol::{Part, Scanner},
     images::{Images, Painter},
     osc_limit::{OscLimit, Piece},
@@ -260,6 +261,12 @@ impl<L: EventListener> Reader<L> {
                     });
                     shown += 1;
                 }
+                Part::Attributes => {
+                    let term = lock_after_output(&self.term, &mut self.parser);
+                    let reply = attributes::report(&term.grid().cursor.template);
+                    drop(term);
+                    self.listener.send_event(Event::PtyWrite(reply));
+                }
             }
         }
         shown
@@ -351,6 +358,27 @@ mod tests {
     fn a_mistake_in_the_emulator_ends_the_program() {
         assert!(run("printf '\\a'; sleep 60").0.has_failed());
         assert!(!run("true").0.has_failed());
+    }
+
+    #[test]
+    fn questions_are_answered_in_order() {
+        // The second one is inside an update that is held back.
+        let ask = "\\033P$qm\\033\\\\";
+        let (_, events, line) = run(&format!(
+            "printf 'a\\033[4:3m{ask}\\033[?2026h\\033[0;1m{ask}\\033[?2026l\\033[5nb'"
+        ));
+        assert_eq!(line, "ab");
+        let replies: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PtyWrite(reply) => Some(reply.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            ["\x1bP1$r0;4:3m\x1b\\", "\x1bP1$r0;1m\x1b\\", "\x1b[0n"]
+        );
     }
 
     #[test]

@@ -140,6 +140,7 @@ cargo run --example screenshot -- readme               # takes the pictures abov
 | `images.rs`, `image_protocol.rs` | Pictures: finding them in the output, keeping them and placing them on the grid |
 | `links.rs` | Links in the output, and how their addresses are shown |
 | `osc_limit.rs` | Leaves out titles, links and copies that are too long |
+| `attributes.rs` | Tells a program which text attributes are set, so Neovim draws wavy underlines |
 | `search.rs` | Search in the scrollback |
 | `session.rs` | The tabs, saved for the next start |
 | `agents.rs`, `process.rs` | Conversations with AI agents, and what macOS tells about a process |
