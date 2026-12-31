@@ -4,8 +4,10 @@ use std::{
     borrow::Cow,
     collections::VecDeque,
     io::{self, ErrorKind, Read, Write},
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
     thread,
@@ -45,6 +47,7 @@ pub enum Message {
 pub struct Sender {
     messages: mpsc::Sender<Message>,
     poller: Arc<Poller>,
+    failed: Arc<AtomicBool>,
 }
 
 impl Sender {
@@ -53,6 +56,12 @@ impl Sender {
         if self.messages.send(message).is_ok() {
             let _ = self.poller.notify();
         }
+    }
+
+    /// Whether the thread ended because of a mistake in the emulator, and not because the
+    /// program did.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 }
 
@@ -79,12 +88,18 @@ pub fn spawn<L: EventListener + Clone + Send + 'static>(
 ) -> io::Result<Sender> {
     let (sender, messages) = mpsc::channel();
     let poller = Arc::new(Poller::new()?);
+    let failed = Arc::new(AtomicBool::new(false));
+    let sender = Sender {
+        messages: sender,
+        poller: poller.clone(),
+        failed: failed.clone(),
+    };
     let mut reader = Reader {
         term,
         listener,
         pty,
         size,
-        poller: poller.clone(),
+        poller,
         messages,
         input: VecDeque::new(),
         parser: Processor::new(),
@@ -94,16 +109,16 @@ pub fn spawn<L: EventListener + Clone + Send + 'static>(
     thread::Builder::new()
         .name("terminal".into())
         .spawn(move || {
-            // An error means that the program is gone.
-            if reader.run().is_err() {
+            // An error means that the program is gone, a panic that its output was too much
+            // for the emulator. The pane closes then too, because nothing moves in it.
+            let result = panic::catch_unwind(AssertUnwindSafe(|| reader.run()));
+            failed.store(result.is_err(), Ordering::Relaxed);
+            if !matches!(result, Ok(Ok(()))) {
                 reader.term.lock().exit();
             }
             let _ = reader.pty.deregister(&reader.poller);
         })?;
-    Ok(Sender {
-        messages: sender,
-        poller,
-    })
+    Ok(sender)
 }
 
 impl<L: EventListener> Reader<L> {
@@ -258,4 +273,60 @@ fn lock_for_picture<'a, L: EventListener>(
         parser.stop_sync(&mut *term);
     }
     term
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use alacritty_terminal::{
+        term::{Config, test::TermSize},
+        tty,
+    };
+
+    use super::*;
+
+    /// Fails like a mistake in the emulator when a bell rings.
+    #[derive(Clone)]
+    struct Fragile(mpsc::Sender<Event>);
+
+    impl EventListener for Fragile {
+        fn send_event(&self, event: Event) {
+            assert!(!matches!(event, Event::Bell), "the bell of the test");
+            let _ = self.0.send(event);
+        }
+    }
+
+    fn ends_as_failed(script: &str) -> bool {
+        let size = WindowSize {
+            num_lines: 4,
+            num_cols: 20,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(
+                "/bin/sh".into(),
+                vec!["-c".into(), script.into()],
+            )),
+            ..tty::Options::default()
+        };
+        let pty = tty::new(&options, size, 1).unwrap();
+        let (events, received) = mpsc::channel();
+        let listener = Fragile(events);
+        let term = Term::new(Config::default(), &TermSize::new(20, 4), listener.clone());
+        let term = Arc::new(FairMutex::new(term));
+        let sender = spawn(term, listener, pty, size, Images::default()).unwrap();
+        while !matches!(
+            received.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Exit
+        ) {}
+        sender.has_failed()
+    }
+
+    #[test]
+    fn a_mistake_in_the_emulator_ends_the_program() {
+        assert!(ends_as_failed("printf '\\a'; sleep 60"));
+        assert!(!ends_as_failed("true"));
+    }
 }

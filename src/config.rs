@@ -87,6 +87,9 @@ pub struct TerminalConfig {
     /// need Option to type characters such as `@`, `#` and `{`.
     pub option_as_meta: bool,
     pub copy_on_select: bool,
+    /// Lets programs write to the clipboard, but only from the active pane. They can never
+    /// read it.
+    pub programs_can_copy: bool,
     /// Opens the tabs of the last time when the app starts.
     pub restore_tabs: bool,
     /// Continues the conversations with AI agents in these tabs. Otherwise the terminal
@@ -150,6 +153,7 @@ impl Default for TerminalConfig {
             scrollback: 10_000,
             option_as_meta: false,
             copy_on_select: false,
+            programs_can_copy: true,
             restore_tabs: true,
             resume_agents: false,
         }

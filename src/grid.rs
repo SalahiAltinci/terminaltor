@@ -438,6 +438,7 @@ fn is_safe_link(uri: &str) -> bool {
 mod tests {
     use alacritty_terminal::{
         event::VoidListener,
+        grid::Scroll,
         index::Side,
         selection::{Selection, SelectionType},
         term::{Config, test::TermSize},
@@ -541,6 +542,17 @@ mod tests {
         assert!(frame("ab\x1b[?25l").cursor.is_none());
         let on_text = frame("ab\x1b[D").cursor.unwrap();
         assert_eq!(on_text.text.unwrap().text, "b");
+    }
+
+    #[test]
+    fn a_scroll_region_does_not_move_the_view_past_the_history() {
+        let mut term = term(20, "1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        term.scroll_display(Scroll::Top);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"\x1b[2;4r\x1b[4;1H\n\n\n\n\n\n");
+        assert_eq!(term.grid().history_size(), 2);
+        let frame = snapshot(&term, &Theme::new(&ColorConfig::default()), &[]);
+        assert_eq!(texts(&frame)[..2], [(0, 0, "1"), (1, 0, "2")]);
     }
 
     #[test]

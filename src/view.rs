@@ -208,7 +208,13 @@ impl TerminalView {
         }
     }
 
-    fn start(&mut self, size: GridSize, cx: &mut Context<Self>) {
+    /// Whether the user works in this pane: it is on screen and has the keyboard. Other than
+    /// `reported_focus` this is also right in hidden tabs, which are not laid out.
+    fn is_active(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && window.is_window_active()
+    }
+
+    fn start(&mut self, size: GridSize, window: &Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
         let mut config = Settings::get(cx).config.terminal.clone();
         let hint = self.conversation.as_ref().and_then(Conversation::hint);
@@ -229,7 +235,7 @@ impl TerminalView {
         match result {
             Ok((terminal, events)) => {
                 self.state = State::Running(terminal);
-                self._events = Some(Self::listen(events, cx));
+                self._events = Some(Self::listen(events, window, cx));
                 if config.resume_agents {
                     self._resuming = self.resume(cx);
                 }
@@ -266,17 +272,21 @@ impl TerminalView {
         }))
     }
 
-    fn listen(mut events: UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+    fn listen(
+        mut events: UnboundedReceiver<Event>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
                 // Take everything that has piled up, so heavy output repaints once.
                 let mut batch = vec![event];
                 while let Ok(event) = events.try_recv() {
                     batch.push(event);
                 }
-                let handled = this.update(cx, |this, cx| {
+                let handled = this.update_in(cx, |this, window, cx| {
                     for event in batch {
-                        this.handle_event(event, cx);
+                        this.handle_event(event, window, cx);
                     }
                     cx.notify();
                 });
@@ -287,7 +297,7 @@ impl TerminalView {
         })
     }
 
-    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    fn handle_event(&mut self, event: Event, window: &Window, cx: &mut Context<Self>) {
         let Some(terminal) = self.terminal() else {
             return;
         };
@@ -302,15 +312,25 @@ impl TerminalView {
             Event::TextAreaSizeRequest(format) => {
                 terminal.write(format(terminal.size().into()).into_bytes());
             }
-            Event::ClipboardStore(_, text) => {
+            // From other panes it would go unnoticed until the user pastes it somewhere.
+            Event::ClipboardStore(_, text) if self.is_active(window) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             Event::Title(title) => self.title = Some(title).filter(|title| !title.is_empty()),
             Event::ResetTitle => self.title = None,
             Event::Bell => cx.emit(PaneEvent::Bell),
-            Event::Exit => cx.emit(PaneEvent::Exited),
+            Event::Exit => {
+                if terminal.has_failed() {
+                    cx.emit(PaneEvent::Problem(
+                        "A pane was closed, because Terminaltor could not handle its output."
+                            .into(),
+                    ));
+                }
+                cx.emit(PaneEvent::Exited);
+            }
             // Programs may not read the clipboard.
             Event::ClipboardLoad(..)
+            | Event::ClipboardStore(..)
             | Event::Wakeup
             | Event::ChildExit(_)
             | Event::CursorBlinkingChange
@@ -741,12 +761,12 @@ impl TerminalView {
             cell_height: (f32::from(cell.height) * scale).round() as u16,
         };
         match &mut self.state {
-            State::Waiting => self.start(grid_size, cx),
+            State::Waiting => self.start(grid_size, window, cx),
             State::Running(terminal) => terminal.resize(grid_size),
             State::Failed(_) => {}
         }
 
-        let active = self.focus.is_focused(window) && window.is_window_active();
+        let active = self.is_active(window);
         if active != self.reported_focus {
             self.reported_focus = active;
             if self.mode().contains(TermMode::FOCUS_IN_OUT)
@@ -1219,9 +1239,90 @@ fn utf16_length(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{FontId, GlyphId};
+    use std::{thread, time::Instant};
+
+    use gpui::{FontId, GlyphId, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::config::Config;
+
+    /// Copies each line that it reads, and then makes it the title.
+    const COPIES: &str = r"while read -r line; do
+        printf '\033]52;c;%s\a\033]2;%s\a' $(printf %s $line | base64) $line
+    done";
+
+    /// A pane that has the keyboard, with a program that copies what it is sent.
+    fn copying_pane(
+        cx: &mut TestAppContext,
+        programs_can_copy: bool,
+    ) -> (Entity<TerminalView>, &mut VisualTestContext) {
+        // The output of the program comes from another thread.
+        cx.executor().allow_parking();
+        let mut config = Config::default();
+        config.terminal.programs_can_copy = programs_can_copy;
+        config.terminal.shell = ["/bin/sh", "-c", COPIES].map(String::from).to_vec();
+        cx.set_global(Settings::new(config));
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::new(1, None, None, cx));
+        cx.update(|window, _| window.activate_window());
+        let pane = view.read_with(cx, |view, _| view.focus.clone());
+        cx.update(|window, cx| window.focus(&pane, cx));
+        (view, cx)
+    }
+
+    /// Sends a word to the program, and returns what is in the clipboard after that.
+    fn clipboard_after(
+        view: &Entity<TerminalView>,
+        word: &str,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            let line = format!("{word}\n");
+            view.terminal().expect("it runs").write(line.into_bytes());
+        });
+        let start = Instant::now();
+        while view.update(cx, |view, _| view.title.as_deref() != Some(word)) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn programs_copy_only_from_the_active_pane(cx: &mut TestAppContext) {
+        let (view, cx) = copying_pane(cx, true);
+        assert_eq!(clipboard_after(&view, "one", cx), "one");
+        let move_keyboard = |to: &FocusHandle, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.focus(to, cx));
+        };
+        let pane = view.read_with(cx, |view, _| view.focus.clone());
+        let elsewhere = cx.update(|_, cx| cx.focus_handle());
+
+        // The user works in another pane.
+        move_keyboard(&elsewhere, cx);
+        assert_eq!(clipboard_after(&view, "two", cx), "one");
+        move_keyboard(&pane, cx);
+        assert_eq!(clipboard_after(&view, "three", cx), "three");
+        // In another app.
+        cx.deactivate_window();
+        assert_eq!(clipboard_after(&view, "four", cx), "three");
+        cx.update(|window, _| window.activate_window());
+        assert_eq!(clipboard_after(&view, "five", cx), "five");
+        // In another tab, which means that this pane is not even laid out.
+        cx.update(|window, cx| {
+            window.focus(&elsewhere, cx);
+            window.replace_root(cx, |_, _| gpui::Empty);
+        });
+        assert_eq!(clipboard_after(&view, "six", cx), "five");
+    }
+
+    #[gpui::test]
+    fn copying_by_programs_can_be_turned_off(cx: &mut TestAppContext) {
+        let (view, cx) = copying_pane(cx, false);
+        assert_eq!(clipboard_after(&view, "one", cx), "");
+    }
 
     #[test]
     fn letters_start_at_their_cells() {

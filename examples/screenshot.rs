@@ -615,13 +615,13 @@ fn appearance(driver: &mut Driver) {
     };
     let before = brightness(driver);
     for _ in 0..8 {
-        driver.click(813.0, 396.0, 1);
+        driver.click(813.0, 447.0, 1);
     }
     assert!(driver.setting("opacity").starts_with("opacity = 0.6"));
     assert!(brightness(driver) < before - 50);
     driver.save("17-window-see-through");
     for _ in 0..8 {
-        driver.click(899.0, 396.0, 1);
+        driver.click(899.0, 447.0, 1);
     }
     assert_eq!(brightness(driver), before);
     driver.press("escape");

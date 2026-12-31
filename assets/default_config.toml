@@ -32,6 +32,7 @@ shell = []                  # empty is your login shell. Example: ["/opt/homebre
 scrollback = 10000          # lines
 option_as_meta = false      # true makes Option send Escape, but then Option+Q cannot type @
 copy_on_select = false
+programs_can_copy = true    # programs in the active pane may write to the clipboard, but never read it
 restore_tabs = true         # after a restart, tabs come back with their names, splits and folders
 resume_agents = false       # true continues Claude Code, Codex, Gemini CLI and OpenCode in these tabs
 

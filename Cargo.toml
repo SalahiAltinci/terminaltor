@@ -11,7 +11,10 @@ keywords = ["terminal", "macos", "dropdown", "quake", "gpui"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-alacritty_terminal = "0.26.0"
+# Not from crates.io: output of a program can crash 0.26.0, the newest release, with many
+# `CSI > u`, and by scrolling a region while the user looks at the history. This is the first
+# commit with both corrections. Go back to crates.io once there is a release after 0.26.0.
+alacritty_terminal = { git = "https://github.com/alacritty/alacritty", rev = "32edde84f56b3706ae7f3734e4cc7b0824462b0b" }
 base64 = "0.22"
 flate2 = "1"
 futures = "0.3.34"

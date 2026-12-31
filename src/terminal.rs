@@ -10,7 +10,7 @@ use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     grid::Dimensions,
     sync::FairMutex,
-    term::{Config as TermConfig, TermMode},
+    term::{Config as TermConfig, Osc52, TermMode},
     tty,
     vte::ansi::Processor,
 };
@@ -138,6 +138,11 @@ impl Terminal {
         }
     }
 
+    /// Whether it ended because of a mistake in the emulator.
+    pub fn has_failed(&self) -> bool {
+        self.sender.has_failed()
+    }
+
     pub fn size(&self) -> GridSize {
         self.size
     }
@@ -194,6 +199,11 @@ fn term_config(config: &TerminalConfig) -> TermConfig {
     TermConfig {
         scrolling_history: config.scrollback,
         kitty_keyboard: true,
+        osc52: if config.programs_can_copy {
+            Osc52::OnlyCopy
+        } else {
+            Osc52::Disabled
+        },
         ..TermConfig::default()
     }
 }
@@ -239,7 +249,10 @@ pub unsafe fn clean_environment() {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use alacritty_terminal::index::{Column, Line, Point};
+    use alacritty_terminal::{
+        event::VoidListener,
+        index::{Column, Line, Point},
+    };
 
     use super::*;
 
@@ -390,6 +403,15 @@ mod tests {
         let terminal = shell("seq 1 20000; printf 'the end'");
         wait_for(|| screen(&terminal).contains("20000\nthe end").then_some(()));
         assert_eq!(terminal.term.lock().grid().history_size(), 10_000);
+    }
+
+    #[test]
+    fn any_number_of_keyboard_modes_is_fine() {
+        let config = term_config(&TerminalConfig::default());
+        let mut term = Term::new(config, &SIZE, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "\x1b[>1u".repeat(10_000).as_bytes());
+        assert!(term.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
     }
 
     #[test]

@@ -120,6 +120,15 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         table: "terminal",
+        name: "programs_can_copy",
+        label: "Let programs copy to the clipboard",
+        note: Some(
+            "Only in the pane you are typing in, for example Vim on a server. They can never read it.",
+        ),
+        value: |config| config.terminal.programs_can_copy,
+    },
+    Switch {
+        table: "terminal",
         name: "restore_tabs",
         label: "Open the tabs from last time when it starts",
         note: None,
