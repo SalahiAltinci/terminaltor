@@ -31,7 +31,8 @@ use base64::{
 };
 use gpui::RenderImage;
 use image::{
-    DynamicImage, Frame, ImageDecoder, ImageReader, Limits, RgbImage, RgbaImage,
+    ColorType, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
+    RgbImage, RgbaImage,
     imageops::{self, FilterType},
 };
 
@@ -48,6 +49,19 @@ const MAX_MEMORY: usize = 256 << 20;
 const RELAXED_MEMORY: usize = 32 << 20;
 /// Row and column of a part have 12 bits each.
 const MAX_CELLS: f32 = 4095.0;
+/// The kinds of image files. GPUI turns on decoders for more, which nobody needs here.
+const FORMATS: [ImageFormat; 4] = [
+    ImageFormat::Gif,
+    ImageFormat::Jpeg,
+    ImageFormat::Png,
+    ImageFormat::WebP,
+];
+
+/// What is wrong with a command, for the reply to the program. If that has ended, the shell
+/// gets the reply as if the user had typed it. So it is always a fixed text, and nothing from
+/// the output can get into it.
+type Mistake = &'static str;
+const TOO_LARGE: Mistake = "EFBIG:the image is too large";
 
 /// The part of a picture that a cell shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -401,41 +415,45 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-fn from_base64(mut data: Vec<u8>) -> Result<Vec<u8>, String> {
+fn from_base64(mut data: Vec<u8>) -> Result<Vec<u8>, Mistake> {
     data.retain(|byte| !byte.is_ascii_whitespace());
-    BASE64
-        .decode(data)
-        .map_err(|_| "EINVAL:not valid base64".into())
+    BASE64.decode(data).map_err(|_| "EINVAL:not valid base64")
 }
 
-fn decode_file(data: &[u8]) -> Result<RgbaImage, String> {
+fn decode_file(data: &[u8], formats: &[ImageFormat]) -> Result<RgbaImage, Mistake> {
+    let format = image::guess_format(data)
+        .ok()
+        .filter(|format| formats.contains(format))
+        .ok_or("EBADPNG:not an image in a supported format")?;
     let decode = || {
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
         limits.max_image_height = Some(MAX_SIDE);
         limits.max_alloc = Some(MAX_MEMORY as u64);
-        let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
-        reader.limits(limits);
+        let mut reader = ImageReader::with_format(Cursor::new(data), format);
+        reader.limits(limits.clone());
         let mut decoder = reader.into_decoder()?;
+        // `from_decoder` does not look at the limits. The image has to fit as it is in the
+        // file, and also with the four bytes per pixel that it gets at the end.
+        let (width, height) = decoder.dimensions();
+        limits.clone().reserve(decoder.total_bytes())?;
+        limits.reserve_buffer(width, height, ColorType::Rgba8)?;
         let orientation = decoder.orientation()?;
         let mut image = DynamicImage::from_decoder(decoder)?;
         image.apply_orientation(orientation);
         Ok(image.into_rgba8())
     };
     // Output can be anything. A decoder that fails badly must not stop the terminal.
-    panic::catch_unwind(decode)
-        .unwrap_or_else(|_| Err(image::ImageError::IoError(std::io::ErrorKind::Other.into())))
-        .map_err(|error| {
-            format!(
-                "EBADPNG:{}",
-                error.to_string().replace(char::is_control, " ")
-            )
-        })
+    match panic::catch_unwind(decode) {
+        Ok(Ok(image)) => Ok(image),
+        Ok(Err(ImageError::Limits(_))) => Err(TOO_LARGE),
+        _ => Err("EBADPNG:not a valid image"),
+    }
 }
 
-fn decode_kitty(command: &Kitty, data: Vec<u8>) -> Result<RgbaImage, String> {
+fn decode_kitty(command: &Kitty, data: Vec<u8>) -> Result<RgbaImage, Mistake> {
     if command.medium != b'd' {
-        return Err("ENOTSUP:only data in the escape sequence is supported".into());
+        return Err("ENOTSUP:only data in the escape sequence is supported");
     }
     let mut data = from_base64(data)?;
     if command.compressed {
@@ -447,19 +465,24 @@ fn decode_kitty(command: &Kitty, data: Vec<u8>) -> Result<RgbaImage, String> {
         data = plain;
     }
     let (width, height) = (command.width, command.height);
-    if command.format != 100 && !(1..=MAX_SIDE).contains(&width.max(height)) {
-        return Err("EINVAL:wrong size".into());
+    if command.format == 100 {
+        return decode_file(&data, &[ImageFormat::Png]);
+    }
+    if !(1..=MAX_SIDE).contains(&width.max(height)) {
+        return Err("EINVAL:wrong size");
+    }
+    if width as usize * height as usize * 4 > MAX_MEMORY {
+        return Err(TOO_LARGE);
     }
     let image = match command.format {
-        100 => return decode_file(&data),
         32 => RgbaImage::from_raw(width, height, data),
         24 => RgbImage::from_raw(width, height, data)
             .map(|image| DynamicImage::from(image).into_rgba8()),
-        _ => return Err("EINVAL:unknown format".into()),
+        _ => return Err("EINVAL:unknown format"),
     };
     image
         .filter(|image| image.width() > 0 && image.height() > 0)
-        .ok_or_else(|| "ENODATA:not enough data for this size".into())
+        .ok_or("ENODATA:not enough data for this size")
 }
 
 /// Fills the cells of a picture, starting at the cursor. Returns their number.
@@ -586,9 +609,9 @@ impl Painter {
             String::new()
         };
         let message = match result {
-            Ok(true) => "OK".into(),
+            Ok(true) => "OK",
             Ok(false) => return None,
-            Err(message) => message,
+            Err(mistake) => mistake,
         };
         Some(format!("\x1b_Gi={id}{number};{message}\x1b\\"))
     }
@@ -601,7 +624,7 @@ impl Painter {
         size: WindowSize,
         lock: impl FnOnce() -> T,
         id: &mut u32,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Mistake> {
         let action = command.action;
         match action {
             b'q' => {
@@ -613,7 +636,7 @@ impl Painter {
                 return Ok(false);
             }
             b't' | b'T' | b'p' => {}
-            _ => return Err("ENOTSUP:animations are not supported".into()),
+            _ => return Err("ENOTSUP:animations are not supported"),
         }
 
         let new = match action {
@@ -755,7 +778,7 @@ impl Painter {
             return;
         }
         // This protocol has no way to report a mistake.
-        let Ok(image) = from_base64(data).and_then(|data| decode_file(&data)) else {
+        let Ok(image) = from_base64(data).and_then(|data| decode_file(&data, &FORMATS)) else {
             return;
         };
         let (width, height) = image.dimensions();
@@ -905,12 +928,39 @@ mod tests {
         BASE64.encode(data)
     }
 
-    fn png(width: u32, height: u32) -> String {
+    fn file(width: u32, height: u32, format: ImageFormat) -> String {
         let mut data = Cursor::new(Vec::new());
-        RgbaImage::from_pixel(width, height, image::Rgba([200, 100, 50, 255]))
-            .write_to(&mut data, image::ImageFormat::Png)
+        RgbImage::from_pixel(width, height, image::Rgb([200, 100, 50]))
+            .write_to(&mut data, format)
             .unwrap();
         base64(data.get_ref())
+    }
+
+    fn png(width: u32, height: u32) -> String {
+        file(width, height, ImageFormat::Png)
+    }
+
+    /// A black PNG file. It has data for one bit per pixel, so that a huge one is quick to
+    /// make. With other `colors`, which are the depth and the type, the end is missing.
+    fn huge_png(width: u32, height: u32, colors: [u8; 2]) -> String {
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |name: &[u8], data: &[u8]| {
+            let content = [name, data].concat();
+            let mut sum = flate2::Crc::new();
+            sum.update(&content);
+            file.extend((data.len() as u32).to_be_bytes());
+            file.extend(content);
+            file.extend(sum.sum().to_be_bytes());
+        };
+        let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        chunk(b"IHDR", &[&size, colors.as_slice(), &[0; 3]].concat());
+        // Every row starts with the number of its filter.
+        let rows = vec![0; (1 + width.div_ceil(8) as usize) * height as usize];
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+        std::io::Write::write_all(&mut packed, &rows).unwrap();
+        chunk(b"IDAT", &packed.finish().unwrap());
+        chunk(b"IEND", &[]);
+        base64(&file)
     }
 
     #[test]
@@ -1013,6 +1063,85 @@ mod tests {
             assert_eq!(screen.show(&quiet), "");
         }
         assert_eq!(screen.text(), "");
+    }
+
+    #[test]
+    fn replies_never_repeat_the_output() {
+        let mut screen = Screen::new();
+        let png = BASE64.decode(png(2, 2)).unwrap();
+        // The name of a chunk, once in a file that is fine otherwise.
+        let mut strange_chunk = png.clone();
+        strange_chunk[37..41].copy_from_slice(b"$(a)");
+        let mut strange_start = png[..12].to_vec();
+        strange_start.extend_from_slice(b"$(a)$(a)$(a)$(a)$(a)$(a)");
+        for file in [
+            b"P7\n$(a) 1\n".to_vec(),
+            b"P6 $(a) $(a) $(a)\n".to_vec(),
+            strange_chunk,
+            strange_start,
+            png[..png.len() / 2].to_vec(),
+        ] {
+            let reply = screen.show(&format!("\x1b_Ga=q,f=100,i=1;{}\x1b\\", base64(&file)));
+            let known = [
+                "EBADPNG:not an image in a supported format",
+                "EBADPNG:not a valid image",
+            ];
+            assert!(
+                known
+                    .map(|it| format!("\x1b_Gi=1;{it}\x1b\\"))
+                    .contains(&reply),
+                "{reply:?}"
+            );
+        }
+        let reply = screen.show("\x1b_Ga=$(a),f=$(a),t=$(a),i=$(a),I=7;$(a)\x1b\\");
+        assert_eq!(
+            reply,
+            "\x1b_Gi=0,I=7;ENOTSUP:animations are not supported\x1b\\"
+        );
+    }
+
+    #[test]
+    fn only_common_formats_are_decoded() {
+        let shows = |file: &str| {
+            let mut screen = Screen::new();
+            screen.show(&format!("\x1b]1337;File=inline=1:{file}\x07"));
+            !screen.pictures().is_empty()
+        };
+        for format in FORMATS {
+            assert!(shows(&file(8, 8, format)), "{format:?}");
+        }
+        let farbfeld = [b"farbfeld".as_slice(), &[0, 0, 0, 1, 0, 0, 0, 1], &[9; 8]].concat();
+        for other in [b"P6 1 1 255\nabc", farbfeld.as_slice()] {
+            assert!(!shows(&base64(other)));
+        }
+
+        // The protocol of kitty has a number for PNG and none for the others.
+        let mut screen = Screen::new();
+        for (format, answer) in FORMATS.map(|it| (it, it == ImageFormat::Png)) {
+            let file = file(8, 8, format);
+            let reply = screen.show(&format!("\x1b_Ga=q,f=100,i=1;{file}\x1b\\"));
+            assert_eq!(reply.contains(";OK"), answer, "{format:?}: {reply:?}");
+        }
+    }
+
+    #[test]
+    fn images_that_need_too_much_memory_are_refused() {
+        let mut screen = Screen::new();
+        let black_and_white = [1, 0];
+        // Both sizes count: four bytes per pixel at the end, and eight in the second file.
+        for file in [
+            huge_png(10_000, 10_000, black_and_white),
+            huge_png(8_000, 6_000, [16, 6]),
+        ] {
+            let reply = screen.show(&format!("\x1b_Ga=q,f=100,i=1;{file}\x1b\\"));
+            assert!(reply.contains(";EFBIG:"), "{reply:?}");
+        }
+        let reply = screen.show("\x1b_Ga=q,f=24,s=10000,v=8000,i=1;\x1b\\");
+        assert!(reply.contains(";EFBIG:"), "{reply:?}");
+        // A photo with 48 megapixels.
+        let file = huge_png(8064, 6048, black_and_white);
+        let reply = screen.show(&format!("\x1b_Ga=q,f=100,i=1;{file}\x1b\\"));
+        assert_eq!(reply, "\x1b_Gi=1;OK\x1b\\");
     }
 
     #[test]
