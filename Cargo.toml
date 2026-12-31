@@ -1,6 +1,6 @@
 [package]
 name = "terminaltor"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2024"
 rust-version = "1.101"
 description = "A drop-down terminal for macOS with tabs, splits and configurable shortcuts"
